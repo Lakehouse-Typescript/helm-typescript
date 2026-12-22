@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { getHelmEnvironment } from "./environment.js";
 import { parseGoFloat32 } from "./go-float.js";
-import { defaultKeyringPath } from "./provenance.js";
+import { defaultKeyringPath } from "./keyring-path.js";
 
 const commandAliases: Readonly<Record<string, string>> = {
   dep: "dependency",
@@ -15,12 +15,23 @@ const commandAliases: Readonly<Record<string, string>> = {
   un: "uninstall",
 };
 
+const subcommandAliases: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  dependency: { up: "update" },
+  plugin: { add: "install", ls: "list", rm: "uninstall", remove: "uninstall", up: "update" },
+  repo: { ls: "list", rm: "remove", up: "update" },
+};
+
 export function getCommandHelpSnapshot(commandName: string, arguments_: readonly string[]): string | undefined {
   const normalizedArguments = [...arguments_];
   const lastArgument = normalizedArguments.at(-1);
   if (lastArgument === "--help" || lastArgument === "-h") normalizedArguments.pop();
 
-  const normalizedCommand = commandAliases[commandName] ?? commandName;
+  const normalizedCommand = Object.hasOwn(commandAliases, commandName) ? commandAliases[commandName] ?? commandName : commandName;
+  const aliases = Object.hasOwn(subcommandAliases, normalizedCommand) ? subcommandAliases[normalizedCommand] : undefined;
+  const subcommand = normalizedArguments[0];
+  if (aliases && subcommand !== undefined && Object.hasOwn(aliases, subcommand)) {
+    normalizedArguments[0] = aliases[subcommand] ?? subcommand;
+  }
   const keyParts = [normalizedCommand, ...normalizedArguments];
   if (keyParts.some((part) => !/^[a-z][a-z0-9-]*$/u.test(part))) return undefined;
 
