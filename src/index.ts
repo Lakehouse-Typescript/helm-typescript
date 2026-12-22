@@ -158,6 +158,7 @@ export {
   type FormatDependencyListOptions,
 } from "./dependencies.js";
 export { parseYamlDocument, parseYamlMap, stringifyYaml, type Values } from "./yaml.js";
+export { HelmOperationError, type HelmReleaseOperation } from "./error-definitions.js";
 export {
   formatRenderedChart,
   renderChart,

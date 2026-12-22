@@ -1,14 +1,27 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
-import { loadChart, renderChart, renderNameTemplate, renderNameTemplateAsync } from "helm-typescript";
+import {
+  HelmOperationError,
+  loadChart,
+  renderChart,
+  renderNameTemplate,
+  renderNameTemplateAsync,
+  type HelmReleaseOperation,
+} from "helm-typescript";
 import { TemplateExecutionError } from "helm-typescript/errors";
 
 test("public SDK and errors entry points resolve", () => {
+  const operation: HelmReleaseOperation = "install";
+  const operationError = new HelmOperationError(operation, new Error("release failed"));
+
   assert.equal(typeof loadChart, "function");
   assert.equal(typeof renderChart, "function");
   assert.equal(typeof renderNameTemplate, "function");
   assert.equal(typeof renderNameTemplateAsync, "function");
+  assert.equal(operationError.name, "HelmOperationError");
+  assert.equal(operationError.operation, "install");
+  assert.equal(operationError.message, "release failed");
 
   const error = new TemplateExecutionError("chart/templates/deployment.yaml", 4, 8, "include", "template failed");
 
