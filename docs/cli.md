@@ -265,6 +265,5 @@ Pass `--sign=false` to package an unsigned archive.
 
 ## Version information
 
-Use `version --short` to print the Helm version. Use `version --template TEMPLATE`
-to format build details with Helm's `.Version`, `.GitCommit`, `.GitTreeState`,
-`.GoVersion`, and `.KubeClientVersion` fields.
+Use `version --short` to print the package version. Use `version --template TEMPLATE`
+to format `.Version`, `.HelmVersion`, and `.NodeVersion`.

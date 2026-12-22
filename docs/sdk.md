@@ -44,7 +44,7 @@ under `dist/`.
 ## Export reference
 
 The root package entry point exports the following functions, classes, constants, and
-types. The `helm-typescript/errors` entry point exports `TemplateExecutionError`.
+types. The `helm-typescript/errors` entry point exports `TemplateExecutionError` and `TemplateParseError`.
 See the [command-line guide](cli.md) for equivalent workflows.
 
 | Area | Exports |
@@ -63,7 +63,7 @@ See the [command-line guide](cli.md) for equivalent workflows.
 | Release listing and history | `listReleases`, `formatReleaseList`, `listReleaseHistory`, `formatReleaseHistory`, `HelmReleaseListRow`, `ListReleasesOptions`, `HelmReleaseHistoryRow`, `ReleaseHistoryOptions` |
 | Release status and details | `getReleaseStatus`, `formatReleaseStatus`, `getRelease`, `getReleaseMetadata`, `getReleaseValues`, `formatReleaseHooks`, `formatReleaseAll`, `formatReleaseAllTemplate`, `formatReleaseMetadata`, `formatReleaseManifest`, `formatReleaseNotes`, `formatReleaseValues`, `HelmReleaseStatusResources`, `ReleaseStatusOptions`, `HelmReleaseMetadata`, `FormatReleaseValuesOptions`, `GetReleaseOptions` |
 | Environment and YAML | `getHelmEnvironment`, `HelmEnvironmentOptions`, `parseYamlDocument`, `parseYamlMap`, `stringifyYaml` |
-| Errors | `TemplateExecutionError` |
+| Errors | `TemplateExecutionError`, `TemplateParseError` |
 
 `renderChart` and `renderNameTemplate` return promises that you can await before using
 the rendered output. Template rendering errors include their template name, line,
@@ -85,7 +85,8 @@ application.
 Set `output: "json"` or `output: "yaml"` on install and upgrade options to return the
 full Helm release object in the selected format.
 Set `qps` and `burstLimit` on Kubernetes release options to control request throughput.
-The default request rate is 5 per second with a burst of 100.
+The default release request rate is 50 per second with a burst of 100.
+Pass an `AbortSignal` as `signal` to release operations to cancel outstanding requests.
 Use `renderChart(chart, { enableDNS: true })` to resolve `getHostByName` in a chart
 template. `renderChartAsync` is also available as an explicit async alias.
 `installChart` and `upgradeRelease` also accept `enableDNS: true`.
