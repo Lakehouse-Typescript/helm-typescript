@@ -88,6 +88,22 @@ test("extracts archive payloads to disk with the shared safety checks", async ()
   }
 });
 
+test("extracts safe archive paths when the destination is the filesystem root", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-root-extract-"));
+  const root = path.parse(directory).root;
+  const archivePath = `sample/${path.relative(root, directory).split(path.sep).join("/")}/Chart.yaml`;
+  try {
+    await extractChartArchive(
+      tarGzip([{ name: archivePath, contents: "apiVersion: v2\nname: sample\nversion: 1.0.0\n" }]),
+      root,
+      { maxBytes: 1024, maxEntries: 10 },
+    );
+    assert.equal(await readFile(path.join(directory, "Chart.yaml"), "utf8"), "apiVersion: v2\nname: sample\nversion: 1.0.0\n");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 function writeOctal(header: Buffer, offset: number, length: number, value: number): void {
   header.write(`${value.toString(8).padStart(length - 1, "0")}\0`, offset, length, "ascii");
 }

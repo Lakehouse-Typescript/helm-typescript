@@ -1,10 +1,14 @@
-import { lstat, mkdir, stat, writeFile } from "node:fs/promises";
+import { writeSync } from "node:fs";
+import { lstat, mkdir, open, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Scalar, stringify as stringifyYaml } from "yaml";
 import { loadChart, type ChartMetadata, type HelmChart } from "./chart.js";
-import { gzipWithHelmHeader } from "./helm-gzip.js";
+import { createHelmGzipWriter, gzipWithHelmHeader, type HelmGzipWriter } from "./helm-gzip.js";
 import { parseHelmVersion } from "./helm-version.js";
 import { parseYamlDocument, stringifyChartMetadata } from "./yaml.js";
+
+const MAX_HELM_GZIP_INPUT_CHUNK_BYTES = 1024 * 1024;
+let helmGzipWriterQueue: Promise<void> = Promise.resolve();
 
 export interface PackageChartOptions {
   readonly destination?: string;
@@ -50,8 +54,7 @@ export async function packageChart(chartDirectory: string, options: PackageChart
   if (!destinationStats.isDirectory()) throw new Error(`is not a directory: ${destination}`);
 
   const archivePath = path.join(destination, `${metadata.name}-${metadata.version}.tgz`);
-  const archive = createHelmTarball(archiveFiles);
-  await writeFile(archivePath, archive, { mode: 0o644 });
+  await writeHelmTarball(archiveFiles, archivePath);
   return archivePath;
 }
 
@@ -247,6 +250,12 @@ export function createChartArchive(chart: HelmChart): Buffer {
 
 function writeTar(files: readonly HelmTarFile[]): Buffer {
   const chunks: Buffer[] = [];
+  for (const chunk of writeTarChunks(files)) chunks.push(chunk);
+  chunks.push(Buffer.alloc(1024));
+  return Buffer.concat(chunks);
+}
+
+function* writeTarChunks(files: readonly HelmTarFile[]): Generator<Buffer> {
   for (const file of files) {
     const split = splitUstarPath(file.name);
     const modificationTime = roundUnixSeconds(file.modTime);
@@ -262,19 +271,86 @@ function writeTar(files: readonly HelmTarFile[]): Buffer {
       const directory = separator < 0 ? "" : `${file.name.slice(0, separator)}/`;
       const baseName = separator < 0 ? file.name : file.name.slice(separator + 1);
       const paxHeaderName = toTarAscii(`${directory}PaxHeaders.0/${baseName}`);
-      appendTarEntry(chunks, createPaxTarHeader(paxHeaderName, paxBody.length), paxBody);
+      yield* tarEntryChunks(createPaxTarHeader(paxHeaderName, paxBody.length), paxBody);
       const headerTime = modificationTime < 0 || modificationTime >= 2 ** 33 ? new Date(0) : new Date(modificationTime * 1000);
-      appendTarEntry(chunks, createTarHeader(toTarAscii(file.name), "", file.data.length, headerTime, "0", file.mode ?? 0o644), file.data);
+      yield* tarEntryChunks(createTarHeader(toTarAscii(file.name), "", file.data.length, headerTime, "0", file.mode ?? 0o644), file.data);
       continue;
     }
 
     if (split) {
-      appendTarEntry(chunks, createTarHeader(split.name, split.prefix, file.data.length, file.modTime, "0", file.mode ?? 0o644), file.data);
+      yield* tarEntryChunks(createTarHeader(split.name, split.prefix, file.data.length, file.modTime, "0", file.mode ?? 0o644), file.data);
       continue;
     }
   }
-  chunks.push(Buffer.alloc(1024));
-  return Buffer.concat(chunks);
+}
+
+async function writeHelmTarball(files: readonly HelmTarFile[], archivePath: string): Promise<void> {
+  const previousWriter = helmGzipWriterQueue;
+  let releaseWriter: () => void = () => {};
+  helmGzipWriterQueue = new Promise<void>((resolve) => {
+    releaseWriter = resolve;
+  });
+  await previousWriter;
+
+  let output: Awaited<ReturnType<typeof open>> | undefined;
+  let gzipWriter: HelmGzipWriter | undefined;
+  try {
+    gzipWriter = createHelmGzipWriter((chunk) => {
+      if (output === undefined) throw new Error("chart archive output is not open");
+      writeFileDescriptor(output.fd, chunk);
+    });
+    output = await open(archivePath, "w", 0o666);
+    for (const chunk of writeTarChunks(files)) {
+      for (let offset = 0; offset < chunk.length; offset += MAX_HELM_GZIP_INPUT_CHUNK_BYTES) {
+        gzipWriter.write(chunk.subarray(offset, offset + MAX_HELM_GZIP_INPUT_CHUNK_BYTES));
+      }
+    }
+    gzipWriter.write(Buffer.alloc(1024));
+    gzipWriter.close();
+  } catch (error) {
+    try {
+      gzipWriter?.abort();
+    } catch {
+      // Preserve the archive write error when aborting the compressor fails.
+    }
+    if (output !== undefined) {
+      const failedOutput = output;
+      output = undefined;
+      try {
+        await failedOutput.close();
+      } catch {
+        // Preserve the archive write error when closing the output fails.
+      }
+      try {
+        await rm(archivePath, { force: true });
+      } catch {
+        // Preserve the archive write error when removing partial output fails.
+      }
+    }
+    throw error;
+  } finally {
+    try {
+      if (output !== undefined) await output.close();
+    } finally {
+      releaseWriter();
+    }
+  }
+}
+
+function writeFileDescriptor(fileDescriptor: number, data: Uint8Array): void {
+  let offset = 0;
+  while (offset < data.byteLength) {
+    const bytesWritten = writeSync(fileDescriptor, data, offset, data.byteLength - offset);
+    if (bytesWritten <= 0) throw new Error("unable to write chart archive");
+    offset += bytesWritten;
+  }
+}
+
+function* tarEntryChunks(header: Buffer, data: Buffer): Generator<Buffer> {
+  yield header;
+  yield data;
+  const padding = (512 - (data.length % 512)) % 512;
+  if (padding > 0) yield Buffer.alloc(padding);
 }
 
 function isAsciiPath(filePath: string): boolean {
@@ -355,12 +431,6 @@ function writeTarOctal(target: Buffer, offset: number, length: number, value: nu
   if (formatted.length >= length) throw new Error("chart archive contains a value too large for a tar header");
   target.write(formatted, offset, length - 1, "ascii");
   target[offset + length - 1] = 0;
-}
-
-function appendTarEntry(chunks: Buffer[], header: Buffer, data: Buffer): void {
-  chunks.push(header, data);
-  const padding = (512 - (data.length % 512)) % 512;
-  if (padding > 0) chunks.push(Buffer.alloc(padding));
 }
 
 function paxRecord(key: string, value: string): Buffer {

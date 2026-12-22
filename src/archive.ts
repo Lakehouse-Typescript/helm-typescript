@@ -40,11 +40,12 @@ export async function extractChartArchive(
   modeForFile: (fileName: string) => number = () => 0o644,
 ): Promise<void> {
   const root = path.resolve(destination);
+  const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
   await mkdir(root, { recursive: true });
   const fileNames = new Set<string>();
   await processChartArchive(source, limits, async (fileName, size, _modTime, _modTimeNanoseconds, reader) => {
     const filePath = path.resolve(root, ...fileName.split("/"));
-    if (filePath !== root && !filePath.startsWith(`${root}${path.sep}`)) {
+    if (filePath !== root && !filePath.startsWith(rootPrefix)) {
       throw new Error(`chart archive contains an unsafe path ${JSON.stringify(fileName)}`);
     }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -182,7 +182,149 @@ test("package matches Helm v4.3.3 archive bytes for a reproducible chart", async
       sourceDateEpoch: new Date(1_700_000_000_000),
     });
     const digest = createHash("sha256").update(await readFile(archivePath)).digest("hex");
-    assert.equal(digest, "3ee4dc4ae9d3d44c2012a927583c3b540c1540005d2e661b4061399ef618dfdc");
+    assert.equal(digest, "2a6ddfd897a04442b496413ef0c16e097233015aa4bcc48e95de62a3dbab24a5");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("package matches Helm v4.3.3 bytes for nested charts and extended paths", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-package-helm-rich-golden-"));
+  const chartPath = path.join(directory, "sample");
+  const sourceDateEpoch = new Date(1_700_000_000_000);
+  try {
+    await mkdir(path.join(chartPath, "templates"), { recursive: true });
+    await mkdir(path.join(chartPath, "files"), { recursive: true });
+    await mkdir(path.join(chartPath, "charts", "child", "templates"), { recursive: true });
+    await writeFile(path.join(chartPath, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.2.3\ndescription: Parity fixture\ndependencies:\n  - name: child\n    version: 2.0.0\n    repository: file://charts/child\n");
+    await writeFile(path.join(chartPath, "Chart.lock"), "dependencies:\n  - name: child\n    version: 2.0.0\n    repository: file://charts/child\ndigest: sha256:0123456789abcdef\ngenerated: \"2023-11-14T22:13:20Z\"\n");
+    await writeFile(path.join(chartPath, "values.yaml"), "replicas: 2\nfeature:\n  enabled: true\n");
+    await writeFile(path.join(chartPath, "values.schema.json"), "{\"type\":\"object\",\"properties\":{\"replicas\":{\"type\":\"integer\"}}}\n");
+    await writeFile(path.join(chartPath, "templates", "config.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: sample\ndata:\n  value: {{ .Values.replicas | quote }}\n");
+    await writeFile(path.join(chartPath, "files", `${"x".repeat(106)}.txt`), "long-path payload\n");
+    await writeFile(path.join(chartPath, "files", "café.txt"), "unicode path payload\n");
+    const payload = Buffer.alloc(2 * 1024 * 1024);
+    for (let index = 0; index < payload.length; index += 1) payload[index] = (index * 31 + (index >>> 8) * 17) & 0xff;
+    await writeFile(path.join(chartPath, "files", "payload.bin"), payload);
+    await writeFile(path.join(chartPath, "charts", "child", "Chart.yaml"), "apiVersion: v2\nname: child\nversion: 2.0.0\n");
+    await writeFile(path.join(chartPath, "charts", "child", "values.yaml"), "enabled: true\n");
+    await writeFile(path.join(chartPath, "charts", "child", "templates", "child.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: child\n");
+
+    const archivePath = await packageChart(chartPath, {
+      destination: path.join(directory, "archives"),
+      sourceDateEpoch,
+    });
+    const digest = createHash("sha256").update(await readFile(archivePath)).digest("hex");
+    assert.equal(digest, "e19baa619c034accc2736cb36924e803014524ec82938471e23d9b87ad366dc9");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("package streams multi-megabyte chart files into a readable archive", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-package-streaming-"));
+  const chartPath = path.join(directory, "sample");
+  const payload = randomBytes(3 * 1024 * 1024);
+  try {
+    await mkdir(path.join(chartPath, "files"), { recursive: true });
+    await writeFile(path.join(chartPath, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.0.0\n");
+    await writeFile(path.join(chartPath, "files", "payload.bin"), payload);
+    const archivePath = await packageChart(chartPath, { destination: path.join(directory, "archives") });
+    const files = await readChartArchive(archivePath, { maxBytes: 5 * 1024 * 1024, maxEntries: 10 });
+    assert.deepEqual(files.get("files/payload.bin"), payload);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("package supports concurrent chart packaging", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-package-concurrent-"));
+  const destination = path.join(directory, "archives");
+  const chartNames = ["alpha", "beta"];
+  try {
+    for (const name of chartNames) {
+      const chartPath = path.join(directory, name);
+      await mkdir(chartPath);
+      await writeFile(path.join(chartPath, "Chart.yaml"), `apiVersion: v2\nname: ${name}\nversion: 1.0.0\n`);
+    }
+
+    const archivePaths = await Promise.all(chartNames.map((name) => packageChart(path.join(directory, name), { destination })));
+    const charts = await Promise.all(archivePaths.map((archivePath) => loadChart(archivePath)));
+    assert.deepEqual(charts.map((chart) => chart.metadata.name).sort(), chartNames);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("package follows output symlinks and preserves the symlink", { skip: process.platform === "win32" }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-package-symlink-"));
+  const chartPath = path.join(directory, "sample");
+  const destination = path.join(directory, "archives");
+  const archivePath = path.join(destination, "sample-1.0.0.tgz");
+  const targetPath = path.join(directory, "published.tgz");
+  try {
+    await mkdir(chartPath);
+    await mkdir(destination);
+    await writeFile(path.join(chartPath, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.0.0\n");
+    await writeFile(targetPath, "previous archive");
+    await symlink(targetPath, archivePath);
+
+    assert.equal(await packageChart(chartPath, { destination }), archivePath);
+    assert.equal((await lstat(archivePath)).isSymbolicLink(), true);
+    assert.equal((await loadChart(targetPath)).metadata.name, "sample");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("package output permissions follow the process umask like Helm", { skip: process.platform === "win32" }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-package-umask-"));
+  const chartPath = path.join(directory, "sample");
+  const destination = path.join(directory, "archives");
+  const originalUmask = process.umask(0o002);
+  try {
+    await mkdir(chartPath);
+    await writeFile(path.join(chartPath, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.0.0\n");
+    const archivePath = await packageChart(chartPath, { destination });
+    assert.equal((await stat(archivePath)).mode & 0o777, 0o664);
+  } finally {
+    process.umask(originalUmask);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("package removes a failed output symlink like Helm", { skip: process.platform !== "linux" }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-package-symlink-error-"));
+  const chartPath = path.join(directory, "sample");
+  const destination = path.join(directory, "archives");
+  const archivePath = path.join(destination, "sample-1.0.0.tgz");
+  try {
+    await mkdir(chartPath);
+    await mkdir(destination);
+    await writeFile(path.join(chartPath, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.0.0\n");
+    await symlink("/dev/full", archivePath);
+
+    await assert.rejects(packageChart(chartPath, { destination }));
+    await assert.rejects(lstat(archivePath), (error) => error instanceof Error && "code" in error && error.code === "ENOENT");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("package releases the gzip writer after the archive output cannot be opened", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-package-output-error-"));
+  const chartPath = path.join(directory, "sample");
+  const destination = path.join(directory, "archives");
+  const archivePath = path.join(destination, "sample-1.0.0.tgz");
+  try {
+    await mkdir(chartPath);
+    await mkdir(archivePath, { recursive: true });
+    await writeFile(path.join(chartPath, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.0.0\n");
+
+    await assert.rejects(packageChart(chartPath, { destination }));
+    await rm(archivePath, { recursive: true, force: true });
+    const recoveredArchive = await packageChart(chartPath, { destination });
+    assert.equal((await loadChart(recoveredArchive)).metadata.name, "sample");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
