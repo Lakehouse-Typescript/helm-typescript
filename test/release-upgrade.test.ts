@@ -235,14 +235,12 @@ test("upgrades a release, runs upgrade hooks, removes obsolete resources, and pr
       dryRun: "client",
       postRenderer: {
         async run(manifests) {
-          return Buffer.concat([
-            Buffer.isBuffer(manifests) ? manifests : Buffer.from(manifests),
-            Buffer.from("# post-rendered\n"),
-          ]);
+          const rendered = Buffer.isBuffer(manifests) ? manifests.toString("utf8") : manifests;
+          return Buffer.from(rendered.replace('  legacy: "new-default"', '  legacy: "post-rendered"'));
         },
       },
     }, storage);
-    assert.match(postRendered.release.manifest ?? "", /# post-rendered/u);
+    assert.match(postRendered.release.manifest ?? "", /legacy: "post-rendered"/u);
 
     const second = await upgradeRelease(newChart, {
       releaseName: "sample",

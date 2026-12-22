@@ -194,6 +194,7 @@ test("push CLI uses bearer registry authentication and skips existing blobs", as
     assert.equal(cli.status, 0, cli.stderr);
     assert.match(cli.stdout, /^Pushed: .*\/charts\/hashtest:1\.2\.3\nDigest: sha256:/u);
     assert.equal(registry.tokenRequests, 1);
+    assert.equal(registry.requests.filter((request) => request.method === "PUT" && request.statusCode === 401).length, 0);
 
     const uploadsBefore = registry.requests.filter((request) => request.method === "POST").length;
     await pushOciChart(chartPath, registry.remote, { registryConfig: configPath, plainHttp: true });

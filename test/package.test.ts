@@ -11,8 +11,31 @@ import { loadChart } from "../src/chart.js";
 import { readChartArchive } from "../src/archive.js";
 import { createHelmTarball, packageChart } from "../src/package.js";
 import { verifyChart } from "../src/provenance.js";
+import { stringifyChartMetadata } from "../src/yaml.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
+
+test("chart metadata follows Helm's timestamp and scalar quoting rules", () => {
+  const cases = [
+    ["2024-02-29", 'value: "2024-02-29"\n'],
+    ["2023-02-29", "value: 2023-02-29\n"],
+    ["2024-01-01T10:00:00", "value: 2024-01-01T10:00:00\n"],
+    ["2024-01-01T10:00:00Z", 'value: "2024-01-01T10:00:00Z"\n'],
+    ["<<", "value: <<\n"],
+  ] as const;
+  for (const [value, expected] of cases) assert.equal(stringifyChartMetadata({ value }), expected);
+});
+
+test("chart metadata follows Helm's Unicode line break formatting", () => {
+  const cases = [
+    ["a\u0085b", "value: a b\n"],
+    ["a\u0085\u0085b", "value: |-\n  a\n  b\n"],
+    ["a\u2028b", "value: 'a\u2028  b'\n"],
+    ["a\u2028 b", 'value: "a\\L b"\n'],
+    ["a\n\u2028", "value: |+\n  a\n\u2028"],
+  ] as const;
+  for (const [value, expected] of cases) assert.equal(stringifyChartMetadata({ value }), expected);
+});
 
 test("package writes normalized metadata and expands dependencies with repeatable timestamps", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-package-"));
@@ -183,6 +206,31 @@ test("package matches Helm v4.3.3 archive bytes for a reproducible chart", async
     });
     const digest = createHash("sha256").update(await readFile(archivePath)).digest("hex");
     assert.equal(digest, "2a6ddfd897a04442b496413ef0c16e097233015aa4bcc48e95de62a3dbab24a5");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("package matches Helm metadata formatting for long and quoted strings", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-package-metadata-"));
+  const chartPath = path.join(directory, "chart");
+  const long = "A long value containing words of varying length which should be wrapped according to the current width and indentation of the YAML emitter to verify behavior.";
+  try {
+    await mkdir(chartPath);
+    await writeFile(path.join(chartPath, "Chart.yaml"), JSON.stringify({
+      apiVersion: "v2", name: "chart", version: "1.0.0", description: long,
+      annotations: {
+        nested: long, multi: `${long}\nsecond line\n`,
+        emoji: '- "chore(release): 🚀 publish traefik 40.0.0 and crds 1.18.0"\n',
+        quote: "a: b", special: "# tag", yes: "yes", empty: "", tabs: "hello\tworld",
+      },
+      keywords: [long], maintainers: [{ name: "user", email: long, url: long }],
+    }));
+    const archivePath = await packageChart(chartPath, {
+      destination: path.join(directory, "archives"), sourceDateEpoch: new Date(1_700_000_000_000),
+    });
+    const digest = createHash("sha256").update(await readFile(archivePath)).digest("hex");
+    assert.equal(digest, "6bb1e73aa36fb08d78c0d55f218f2715067163c27a988e1ba2b22eec2402bda7");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -138,10 +138,10 @@ test("spills chunked plugin responses above the default memory threshold", async
   assert.deepEqual(temporaryDirectoriesAfter.sort(), [...temporaryDirectoriesBefore].sort());
 });
 
-function createPluginTarFile(name: string, data: Buffer): Buffer {
+function createPluginTarFile(name: string, data: Buffer, mode = 0o644): Buffer {
   const header = Buffer.alloc(512);
   header.write(name, 0, 100, "utf8");
-  for (const [offset, length, value] of [[100, 8, 0o644], [108, 8, 0], [116, 8, 0], [124, 12, data.length], [136, 12, 0]] as const) {
+  for (const [offset, length, value] of [[100, 8, mode], [108, 8, 0], [116, 8, 0], [124, 12, data.length], [136, 12, 0]] as const) {
     header.write(value.toString(8).padStart(length - 1, "0"), offset, length - 1, "ascii");
     header[offset + length - 1] = 0;
   }
@@ -162,7 +162,7 @@ test("installs plugin archives with more than 100 MiB of expanded data", async (
     const expandedBytes = 100 * 1024 * 1024 + 1;
     const archive = gzipSync(Buffer.concat([
       createPluginTarFile("large-plugin/plugin.yaml", Buffer.from("name: large-plugin\nversion: 1.0.0\ncommand: echo ready\nusage: test plugin\n")),
-      createPluginTarFile("large-plugin/run.sh", Buffer.from("#!/bin/sh\necho ready\n")),
+      createPluginTarFile("large-plugin/run.sh", Buffer.from("#!/bin/sh\necho ready\n"), 0o755),
       createPluginTarFile("large-plugin/payload.bin", Buffer.alloc(expandedBytes)),
       Buffer.alloc(1024),
     ]));
@@ -364,7 +364,8 @@ runtimeConfig:
     assert.equal(await readFile(path.join(sourcePath, "plugin.yaml"), "utf8").then(() => true), true);
 
     const disabled = spawnSync(process.execPath, [cliPath, "sample-plugin"], { encoding: "utf8", env: { ...env, HELM_NO_PLUGINS: "1" } });
-    assert.equal(disabled.status, 2);
+    assert.equal(disabled.status, 1);
+    assert.match(disabled.stderr, /unknown command "sample-plugin"/u);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

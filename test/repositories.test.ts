@@ -18,9 +18,22 @@ import {
   updateChartRepositories,
 } from "../src/repositories.js";
 import { packageChart } from "../src/package.js";
+import { parseRepositoryYaml } from "../src/repository-yaml.js";
 import { parseYamlDocument } from "../src/yaml.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
+
+test("reads repository YAML with Helm scalar and document rules", () => {
+  const sources = [
+    "apiVersion: v1\ngenerated: 2026-12-22T10:00:00Z\nentries: {sample: [{name: sample, version: '1.0.0'}]}\n",
+    "yes: yes\nmode: 0400\ncreated: 2026-12-22\nrepeat: first\nrepeat: last\n",
+    "base: &base {enabled: on}\nitem: {<<: *base, name: sample}\n",
+    "clock: 1:30\nvalue: 1e3\n",
+    "leading: 08\nother: 09\n",
+    "first: value\n---\nsecond: value\n",
+  ];
+  for (const source of sources) assert.deepEqual(parseRepositoryYaml(source, "index"), parseYamlDocument(source, "index"));
+});
 
 test("repository add, list, update, and remove manage Helm-compatible configuration and cache files", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-repositories-"));

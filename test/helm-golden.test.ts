@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { loadChart } from "../src/chart.js";
 import { formatRenderedChart, renderChart } from "../src/render.js";
-import { TemplateEngine } from "../src/template-engine.js";
+import { stringifyHelmYaml, TemplateEngine } from "../src/template-engine.js";
 
 test("matches the Helm 4.3.3 rendered manifest", async () => {
   const fixture = path.resolve("test/fixtures/helm-v4.3.3");
@@ -23,4 +23,24 @@ test("supports Go time and semantic version methods", async () => {
   assert.equal(engine.render("large-range", {}), "01");
   engine.add("url", '{{ (urlParse "https://User:p%40ss@EXAMPLE.COM:443/path?q=1").host }}|{{ (urlParse "https://User:p%40ss@EXAMPLE.COM:443/path?q=1").hostname }}');
   assert.equal(engine.render("url", {}), "EXAMPLE.COM:443|EXAMPLE.COM");
+});
+
+test("matches Helm's YAML scalar formatting", () => {
+  assert.equal(stringifyHelmYaml("a\nb"), "|-\n  a\n  b");
+  assert.equal(stringifyHelmYaml("  a\nb"), "|2-\n    a\n  b");
+  assert.equal(stringifyHelmYaml("\na"), "|2-\n\n  a");
+  assert.equal(stringifyHelmYaml("\n"), "|2+\n");
+  assert.equal(stringifyHelmYaml("\n\n"), "|2+\n\n");
+  assert.equal(stringifyHelmYaml("first\n# comment\n- item\n"), "|\n  first\n  # comment\n  - item");
+  assert.equal(stringifyHelmYaml(" \na"), '" \\na"');
+  assert.equal(stringifyHelmYaml("a\nb  \n"), '"a\\nb  \\n"');
+  assert.equal(stringifyHelmYaml("trailing "), "'trailing '");
+  assert.equal(stringifyHelmYaml(" leading"), "' leading'");
+  assert.equal(stringifyHelmYaml("a\tb"), '"a\\tb"');
+  assert.equal(stringifyHelmYaml("x\u000eY"), '"x\\x0EY"');
+  assert.equal(stringifyHelmYaml("a\t\\x0a"), '"a\\t\\\\x0a"');
+  assert.equal(stringifyHelmYaml("a' "), "'a'' '");
+  assert.equal(stringifyHelmYaml("a: b's"), "'a: b''s'");
+  assert.equal(stringifyHelmYaml("[x]:$1"), "'[x]:$1'");
+  assert.equal(stringifyHelmYaml("yes"), '"yes"');
 });
