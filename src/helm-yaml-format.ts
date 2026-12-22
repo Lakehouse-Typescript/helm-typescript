@@ -1,12 +1,33 @@
-import { isMap, isScalar, isSeq, parseDocument, Scalar, stringify } from "yaml";
+import { isMap, isScalar, isSeq, parseDocument, Scalar, stringify, type Pair } from "yaml";
 
 type StringStyle = "plain" | "single" | "double" | "literal";
 interface Replacement { readonly start: number; readonly end: number; readonly text: string }
+interface HelmYamlFormatOptions {
+  readonly sortMapEntries: boolean | ((left: Pair, right: Pair) => number);
+  readonly indentSeq: boolean;
+}
 
 export function stringifyHelmChartMetadata(metadata: Record<string, unknown>): string {
-  const source = stringify(quoteStrings(metadata), {
-    version: "1.1", indentSeq: false, lineWidth: 0, doubleQuotedAsJSON: true,
-    sortMapEntries: (a, b) => compareKeys(String(a.key), String(b.key)),
+  return stringifyHelmYamlDocument(metadata, {
+    sortMapEntries: (left, right) => compareKeys(String(left.key), String(right.key)),
+    indentSeq: false,
+  });
+}
+
+export function stringifyHelmTemplateYaml(value: unknown, pretty = false): string {
+  return stringifyHelmYamlDocument(value, {
+    sortMapEntries: !pretty,
+    indentSeq: pretty,
+  }).replace(/\n$/u, "");
+}
+
+function stringifyHelmYamlDocument(value: unknown, options: HelmYamlFormatOptions): string {
+  const source = stringify(quoteStrings(value), {
+    version: "1.1",
+    indentSeq: options.indentSeq,
+    lineWidth: 0,
+    doubleQuotedAsJSON: true,
+    sortMapEntries: options.sortMapEntries,
   });
   const document = parseDocument(source, { version: "1.1" });
   const replacements: Replacement[] = [];
@@ -36,7 +57,7 @@ export function stringifyHelmChartMetadata(metadata: Record<string, unknown>): s
       replaceScalar(node, indent, false);
     }
   };
-  visit(document.contents, 0);
+  visit(document.contents, 2);
   let result = source;
   for (const replacement of replacements.sort((a, b) => b.start - a.start)) {
     result = result.slice(0, replacement.start) + replacement.text + result.slice(replacement.end);
@@ -101,6 +122,7 @@ function formatString(value: string, style: StringStyle, column: number, indent:
     return `|${leading}${chomp}\n${body.replace(/(^|[\n\u2028\u2029])([^\n\u2028\u2029])/gu, (_, prefix: string, character: string) => prefix + " ".repeat(indent) + character)}`;
   }
   const characters = Array.from(value);
+  const leadingBom = value.startsWith("\uFEFF");
   let result = style === "single" ? "'" : style === "double" ? '"' : "";
   column += result.length;
   let previousSpace = false;
@@ -123,7 +145,9 @@ function formatString(value: string, style: StringStyle, column: number, indent:
       result += "\n" + " ".repeat(indent) + (style === "double" && nextSpace ? "\\" : "");
       column = indent + (style === "double" && nextSpace ? 1 : 0);
     } else {
-      const encoded = style === "double" ? escapeDouble(character) : style === "single" && character === "'" ? "''" : character;
+      const encoded = style === "double"
+        ? leadingBom && index > 0 ? escapeDoubleAfterLeadingBom(character) : escapeDouble(character)
+        : style === "single" && character === "'" ? "''" : character;
       result += encoded;
       column += Array.from(encoded).length;
     }
@@ -135,7 +159,7 @@ function formatString(value: string, style: StringStyle, column: number, indent:
 function escapeDouble(character: string): string {
   const escapes: Record<string, string> = {
     "\0": "\\0", "\x07": "\\a", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\v": "\\v", "\f": "\\f", "\r": "\\r", "\x1b": "\\e",
-    '"': '\\"', "\\": "\\\\", "\u0085": "\\N", "\u2028": "\\L", "\u2029": "\\P",
+    '"': '\\"', "\\": "\\\\", "\u0085": "\\N", "\u00a0": "\\_", "\u2028": "\\L", "\u2029": "\\P",
   };
   const escaped = escapes[character];
   if (escaped !== undefined) return escaped;
@@ -144,6 +168,17 @@ function escapeDouble(character: string): string {
   if (code < 0x20 || code >= 0x7f && code < 0xa0) return `\\x${code.toString(16).toUpperCase().padStart(2, "0")}`;
   if (code >= 0xd800 && code <= 0xdfff || code === 0xfeff || code >= 0xfffe) return `\\u${code.toString(16).toUpperCase().padStart(4, "0")}`;
   return character;
+}
+
+function escapeDoubleAfterLeadingBom(character: string): string {
+  if (character === "\u00a0" || character === '"' || character === "\\" ||
+    /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufeff]/u.test(character)) {
+    return escapeDouble(character);
+  }
+  const code = character.codePointAt(0) ?? 0;
+  if (code <= 0xff) return "\\x" + code.toString(16).toUpperCase().padStart(2, "0");
+  if (code <= 0xffff) return "\\u" + code.toString(16).toUpperCase().padStart(4, "0");
+  return "\\U" + code.toString(16).toUpperCase().padStart(8, "0");
 }
 
 function compareKeys(left: string, right: string): number {

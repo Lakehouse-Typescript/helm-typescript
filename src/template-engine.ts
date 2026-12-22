@@ -20,8 +20,8 @@ import forge from "node-forge";
 import { RE2JS } from "re2js";
 import semver from "semver";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
-import { Scalar, stringify as stringifyYaml } from "yaml";
 import { parseHelmVersion } from "./helm-version.js";
+import { stringifyHelmTemplateYaml } from "./helm-yaml-format.js";
 import { addGoDateDuration, formatGoDate, getGoTimeFields, goDateUTC, parseGoDate } from "./go-time.js";
 import { parseYamlDocument } from "./yaml.js";
 import { compareUtf8 } from "./string-order.js";
@@ -1237,109 +1237,21 @@ export function stringifyHelmYaml(value: unknown, pretty = false, must = true): 
     const cycleType = findTemplateSerializationCycle(value);
     if (cycleType !== undefined) throw new Error(`error marshaling into JSON: json: unsupported value: encountered a cycle via ${cycleType}`);
     const normalized = normalizeTemplateYamlValue(value === undefined ? null : value, pretty);
-    if (typeof normalized === "string" && normalized.includes("\n") &&
-      !/[ \t](?:\n|$)|[\u0000-\u0009\u000b-\u001f\u007f]/u.test(normalized)) {
-      const chomp = normalized.endsWith("\n\n") || /^\n+$/u.test(normalized)
-        ? "+"
-        : normalized.endsWith("\n")
-          ? ""
-          : "-";
-      const indent = /^[ \t]/u.test(normalized) || normalized.startsWith("\n") ? "2" : "";
-      const body = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
-      return `|${indent}${chomp}\n${body.split("\n").map((line) => line === "" ? "" : `  ${line}`).join("\n")}`;
-    }
-    const serialized = stringifyYaml(prepareHelmYamlScalars(normalized), {
-      version: "1.1",
-      sortMapEntries: !pretty,
-      indentSeq: pretty,
-      lineWidth: 0,
-    }).replace(/\n$/u, "");
-    return restoreHelmYamlLiteralSpaces(serialized);
+    if (containsUnsupportedHelmYamlCharacters(normalized)) throw new Error("yaml: control characters are not allowed");
+    return stringifyHelmTemplateYaml(normalized, pretty);
   } catch (error) {
     if (must) throw error;
     return "";
   }
 }
 
-function prepareHelmYamlScalars(value: unknown): unknown {
-  if (typeof value === "string") {
-    if (value.includes("\n") && /[ \t](?:\n|$)|[\u0000-\u0009\u000b-\u001f\u007f]/u.test(value)) {
-      const scalar = new Scalar(value);
-      scalar.type = Scalar.QUOTE_DOUBLE;
-      return scalar;
-    }
-    if (/[\u0000-\u0009\u000b-\u001f]/u.test(value)) {
-      const scalar = new Scalar(value);
-      scalar.type = Scalar.QUOTE_DOUBLE;
-      return scalar;
-    }
-    if (value.startsWith(" ") || value.endsWith(" ")) {
-      const scalar = new Scalar(value);
-      scalar.type = Scalar.QUOTE_SINGLE;
-      return scalar;
-    }
-    const needsQuotes = /^(?:[-?:](?:\s|$)|[\[\]{},#&*!|>'"%@`]|---(?:\s|$)|\.\.\.(?:\s|$))|:\s|:$|\s#/u.test(value);
-    if (needsQuotes && !/[\u0000-\u001f\u007f]/u.test(value)) {
-      const scalar = new Scalar(value);
-      scalar.type = Scalar.QUOTE_SINGLE;
-      return scalar;
-    }
-    return value;
-  }
-  if (Array.isArray(value)) return value.map(prepareHelmYamlScalars);
-  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, prepareHelmYamlScalars(item)]));
-  return value;
-}
-
-function restoreHelmYamlLiteralSpaces(source: string): string {
-  let result = "";
-  let insideSingleQuoted = false;
-  let insideDoubleQuoted = false;
-  for (let index = 0; index < source.length;) {
-    const character = source[index];
-    if (character === "\\" && insideDoubleQuoted) {
-      let end = index;
-      while (source[end] === "\\") end += 1;
-      const slashCount = end - index;
-      const nextCharacter = source[end];
-      if (nextCharacter === " " && slashCount % 2 === 1) {
-        result += "\\".repeat(slashCount - 1) + " ";
-        index = end + 1;
-        continue;
-      }
-      result += "\\".repeat(slashCount);
-      if (nextCharacter === "x" && slashCount % 2 === 1 && /^[\da-f]{2}$/iu.test(source.slice(end + 1, end + 3))) {
-        result += `x${source.slice(end + 1, end + 3).toUpperCase()}`;
-        index = end + 3;
-        continue;
-      }
-      if (nextCharacter === "\"" && slashCount % 2 === 1) {
-        result += "\"";
-        index = end + 1;
-        continue;
-      }
-      index = end;
-      continue;
-    }
-    if (insideSingleQuoted && character === "'") {
-      if (source[index + 1] === "'") {
-        result += "''";
-        index += 2;
-        continue;
-      }
-      insideSingleQuoted = false;
-    } else if (!insideSingleQuoted && character === "\"") {
-      insideDoubleQuoted = !insideDoubleQuoted;
-    } else if (!insideDoubleQuoted && character === "'") {
-      const previousCharacter = source[index - 1];
-      if (index === 0 || (previousCharacter !== undefined && /[\s:,\[\]{}]/u.test(previousCharacter))) {
-        insideSingleQuoted = true;
-      }
-    }
-    result += character;
-    index += 1;
-  }
-  return result;
+function containsUnsupportedHelmYamlCharacters(value: unknown): boolean {
+  if (typeof value === "string") return /[\u007f-\u0084\u0086-\u009f\ud800-\udfff\ufffe\uffff]/u.test(value);
+  if (Array.isArray(value)) return value.some(containsUnsupportedHelmYamlCharacters);
+  if (!isRecord(value)) return false;
+  return Object.entries(value).some(([key, item]) =>
+    /[\u007f-\u0084\u0086-\u009f\ud800-\udfff\ufffe\uffff]/u.test(key) ||
+    containsUnsupportedHelmYamlCharacters(item));
 }
 
 function stringifyHelmToml(value: unknown, must: boolean): string {
