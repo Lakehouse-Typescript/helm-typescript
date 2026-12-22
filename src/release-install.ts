@@ -1,11 +1,16 @@
+import { isRecord } from "./record.js";
+import { parseHelmYamlDocuments, yamlDocumentValue } from "./yaml.js";
+import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
+import { createResourceMergePatch } from "./kubernetes-merge.js";
+import { withoutReleaseSignal } from "./release-signals.js";
 import { KubernetesObjectApi, PatchStrategy, VersionApi, Watch, type KubeConfig } from "@kubernetes/client-node";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { parseAllDocuments } from "yaml";
 import type { HelmChart, ChartFile } from "./chart.js";
 import { getHelmEnvironment } from "./environment.js";
 import { formatHelmReleaseOutput, formatReleaseStatus } from "./release-status.js";
-import { coalesceChartValues, formatRenderedChart, getRenderedChartNotes, renderChart, renderNameTemplateAsync } from "./render.js";
+import { coalesceChartValues, formatRenderedChart, getChartCrds, getRenderedChartNotes, renderChart, renderNameTemplateAsync } from "./render.js";
 import {
   createHelmKubeConfig,
   getHelmKubeApiVersions,
@@ -117,6 +122,7 @@ export async function installChart(
   options: InstallChartOptions = {},
   storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
 ): Promise<{ readonly release: HelmStoredRelease; readonly output: string }> {
+  options.signal?.throwIfAborted();
   if (chart.metadata.type && chart.metadata.type !== "application") throw new Error(`${chart.metadata.type} charts are not installable`);
   const missingDependencies = findMissingDependencies(chart);
   if (missingDependencies.length > 0) {
@@ -139,6 +145,7 @@ export async function installChart(
   let kubeConfig: KubeConfig | undefined;
   let clusterKubeVersion: string | undefined;
   let clusterApiVersions: readonly string[] | undefined;
+  let releaseRevision = 1;
   if (dryRun !== "client") {
     kubeConfig = createHelmKubeConfig({ ...options, namespace });
     const versionApi = kubeConfig.makeApiClient(VersionApi);
@@ -149,18 +156,28 @@ export async function installChart(
       const detail = error instanceof Error ? error.message : String(error);
       throw new Error(`cluster reachability check failed: ${detail}`, { cause: error });
     }
+    objectApi = HelmKubernetesObjectApi.makeApiClient(kubeConfig);
+    installHelmKubeTransport(objectApi, { groups: getHelmKubeGroups(options), ...getHelmKubeRateLimitOptions(options) });
+    if (dryRun === "none") {
+      const existing = (await storage.list({ ...options, namespace }))
+        .filter((item) => item.name === releaseName)
+        .sort((left, right) => right.revision - left.revision)[0];
+      if (existing && !(options.replace && (existing.status === "failed" || existing.status === "uninstalled"))) {
+        throw new Error("release name check failed: cannot reuse a name that is still in use");
+      }
+      if (existing && options.replace) releaseRevision = existing.revision + 1;
+      if (options.skipCrds !== true) await installChartCrds(objectApi, chart, computedValues, options);
+    }
     clusterApiVersions = await getHelmKubeApiVersions(kubeConfig, {
       groups: getHelmKubeGroups(options),
       ...getHelmKubeRateLimitOptions(options),
     });
-    objectApi = KubernetesObjectApi.makeApiClient(kubeConfig);
-    installHelmKubeTransport(objectApi, { groups: getHelmKubeGroups(options), ...getHelmKubeRateLimitOptions(options) });
   }
   const kubeVersion = options.kubeVersion ?? clusterKubeVersion;
   const renderOptions = {
     name: releaseName,
     namespace,
-    revision: 1,
+    revision: releaseRevision,
     isInstall: true,
     values,
     ...(kubeVersion === undefined ? {} : { kubeVersion }),
@@ -171,14 +188,9 @@ export async function installChart(
     ...(options.enableDNS ? { enableDNS: true } : {}),
     ...(objectApi ? { lookup: createKubernetesLookup(objectApi) } : {}),
   });
-  let renderedManifest = formatRenderedChart(rendered, { skipHooks: true, skipTests: true, releaseManifest: true }).trim() === ""
-    ? ""
-    : formatRenderedChart(rendered, { skipHooks: true, skipTests: true, releaseManifest: true });
-  if (options.postRenderer) {
-    renderedManifest = (await options.postRenderer.run(Buffer.from(renderedManifest, "utf8"))).toString("utf8");
-  }
+  const { manifest: renderedManifest, hooks: renderedHooks } = await postRenderReleaseChart(rendered, options.postRenderer);
   const manifest = options.hideSecret ? hideSecretDocuments(renderedManifest) : renderedManifest;
-  const hooks = renderHooks(rendered).map((hook) => options.hideSecret && typeof hook.manifest === "string"
+  const hooks = renderedHooks.map((hook) => options.hideSecret && typeof hook.manifest === "string"
     ? { ...hook, manifest: hideSecretDocuments(hook.manifest) }
     : hook);
   const notes = getRenderedChartNotes(rendered, chart.metadata.name, options.renderSubchartNotes);
@@ -186,7 +198,7 @@ export async function installChart(
   const baseRecord: HelmReleaseStorageRecord = {
     name: releaseName,
     namespace,
-    revision: 1,
+    revision: releaseRevision,
     status: "pending-install",
     firstDeployed: now,
     lastDeployed: now,
@@ -199,44 +211,16 @@ export async function installChart(
     applyMethod: options.serverSideApply === false ? "csa" : "ssa",
     labels: options.labels ?? {},
   };
-  let releaseRevision = 1;
   let release: HelmStoredRelease = toStoredRelease(baseRecord);
-
-  if (dryRun === "none") {
-    const existing = (await storage.list({ ...options, namespace }))
-      .filter((item) => item.name === releaseName)
-      .sort((left, right) => right.revision - left.revision)[0];
-    if (existing && !(options.replace && (existing.status === "failed" || existing.status === "uninstalled"))) {
-      throw new Error("release name check failed: cannot reuse a name that is still in use");
-    }
-    if (existing && options.replace) {
-      releaseRevision = existing.revision + 1;
-      release = toStoredRelease({ ...baseRecord, revision: releaseRevision });
-    }
-  }
 
   const resources = parseResources(manifest);
   const serverDryRun = dryRun === "server";
+  let existingResources = new Map<Record<string, unknown>, Record<string, unknown> | undefined>();
   if (objectApi) {
     if (options.createNamespace && !serverDryRun) {
       await createNamespace(objectApi, namespace, options.serverSideApply !== false);
     }
-    if (options.skipCrds !== true && !serverDryRun) {
-      const installedCrds: Record<string, unknown>[] = [];
-      for (const resource of chart.files.filter((file) => file.name.startsWith("crds/") && /\.(?:yaml|yml|json)$/iu.test(file.name))) {
-        for (const crd of parseResources(resource.data.toString("utf8"))) {
-          if (await readResource(objectApi, crd)) continue;
-          try {
-            await applyResource(objectApi, crd, options, false);
-            installedCrds.push(crd);
-          } catch (error) {
-            if (!isAlreadyExists(error)) throw error;
-          }
-        }
-      }
-      await waitForCrds(objectApi, installedCrds, 60_000);
-    }
-    await validateInstallResources(objectApi, resources, { ...options, releaseName, namespace });
+    existingResources = await validateInstallResources(objectApi, resources, { ...options, releaseName, namespace });
   }
 
   if (dryRun !== "none") {
@@ -244,6 +228,7 @@ export async function installChart(
     return { release, output: formatInstallOutput(release, manifest, true, options.colorMode, options.hideNotes, options.output) };
   }
 
+  options.signal?.throwIfAborted();
   await storage.create({ ...baseRecord, revision: releaseRevision }, { ...options, namespace });
   let activeRecord: HelmReleaseStorageRecord = { ...baseRecord, revision: releaseRevision };
   try {
@@ -251,11 +236,10 @@ export async function installChart(
       if (!options.disableHooks) {
         activeRecord = await executeReleaseHookEvent(objectApi, "pre-install", activeRecord, { ...options, namespace }, storage);
       }
-      for (const resource of resources) {
-        const current = await readResource(objectApi, resource);
-        if (current && !options.takeOwnership) checkResourceOwnership(current, releaseName, namespace);
-        await applyResource(objectApi, withReleaseMetadata(resource, releaseName, namespace), options, false, current);
-      }
+      const api = objectApi;
+      await processResourceBatches(resources, async (resource) => {
+        await applyResource(api, withReleaseMetadata(resource, releaseName, namespace), options, false, existingResources.get(resource));
+      });
       if (options.wait !== undefined || options.rollbackOnFailure) {
         await waitForResources(
           objectApi,
@@ -265,6 +249,7 @@ export async function installChart(
           resolveHelmWaitStrategy(options.wait, options.rollbackOnFailure),
           kubeConfig,
           getHelmKubeRequestRateLimiter(options),
+          options.signal,
         );
       }
       if (!options.disableHooks) {
@@ -277,11 +262,11 @@ export async function installChart(
   } catch (error) {
     const failedRecord = { ...activeRecord, status: "failed", description: `Release "${releaseName}" failed: ${errorMessage(error)}` };
     try {
-      await storage.update(failedRecord, { ...options, namespace });
+      await storage.update(failedRecord, { ...withoutReleaseSignal(options), namespace });
     } catch {
       // Preserve the install error when release status cannot be updated.
     }
-    if (options.rollbackOnFailure) {
+    if (options.rollbackOnFailure && !options.signal?.aborted) {
       try {
         const { uninstallRelease } = await import("./release-uninstall.js");
         const { dryRun: _dryRun, ...uninstallOptions } = options;
@@ -300,6 +285,44 @@ export async function installChart(
     throw error;
   }
   return { release, output: formatInstallOutput(release, manifest, false, options.colorMode, options.hideNotes, options.output) };
+}
+
+export async function postRenderReleaseChart(
+  rendered: ReadonlyMap<string, string>,
+  postRenderer?: HelmPostRenderer,
+): Promise<{ readonly manifest: string; readonly hooks: readonly Record<string, unknown>[] }> {
+  let files = rendered;
+  if (postRenderer) {
+    const combined = formatRenderedChart(rendered, { releaseManifest: true });
+    const output = (await postRenderer.run(Buffer.from(combined, "utf8"))).toString("utf8");
+    const split = new Map<string, string>();
+    for (const part of output.split(/^---[ \t]*(?:\r?\n|$)/mu)) {
+      if (part.trim() === "") continue;
+      const header = /^# Source: ([^\r\n]+)\r?\n/u.exec(part);
+      const source = header?.[1] ?? "post-rendered.yaml";
+      const body = header ? part.slice(header[0].length) : part;
+      split.set(source, `${split.get(source) ?? ""}---\n${body}`);
+    }
+    files = split;
+  }
+  const manifest = formatRenderedChart(files, { skipHooks: true, skipTests: true, releaseManifest: true });
+  return { manifest: manifest.trim() === "" ? "" : manifest, hooks: renderHooks(files) };
+}
+
+async function installChartCrds(api: KubernetesObjectApi, chart: HelmChart, values: Values, options: InstallChartOptions): Promise<void> {
+  const installed: Record<string, unknown>[] = [];
+  for (const content of getChartCrds(chart, values).values()) {
+    for (const crd of parseResources(content)) {
+      if (await readResource(api, crd)) continue;
+      try {
+        await applyResource(api, crd, options, false);
+        installed.push(crd);
+      } catch (error) {
+        if (!isAlreadyExists(error)) throw error;
+      }
+    }
+  }
+  await waitForCrds(api, installed, 60_000);
 }
 
 export function formatInstallOutput(
@@ -381,7 +404,8 @@ export function findMissingDependencies(chart: HelmChart): string[] {
 
 export function toReleaseChart(chart: HelmChart): Record<string, unknown> {
   const lockData = chart.raw.get("Chart.lock");
-  const lock = lockData ? parseAllDocuments(lockData.toString("utf8"))[0]?.toJSON() : undefined;
+  const lockDocument = lockData ? parseHelmYamlDocuments(lockData.toString("utf8"))[0] : undefined;
+  const lock = lockDocument ? yamlDocumentValue(lockDocument) : undefined;
   const schema = chart.raw.get("values.schema.json");
   const schemaModTime = chart.rawModTimes?.get("values.schema.json");
   const chartModTime = chart.rawModTimes?.get("Chart.yaml");
@@ -414,9 +438,9 @@ export function renderHooks(rendered: ReadonlyMap<string, string>): readonly Rec
   const hooks: Record<string, unknown>[] = [];
   for (const [source, content] of rendered) {
     if (path.posix.basename(source) === "NOTES.txt" || content.trim() === "") continue;
-    for (const document of parseAllDocuments(content)) {
+    for (const document of parseHelmYamlDocuments(content)) {
       if (document.errors.length > 0) throw document.errors[0];
-      const object = document.toJSON();
+      const object = yamlDocumentValue(document);
       if (!isRecord(object) || !isRecord(object.metadata) || !isRecord(object.metadata.annotations)) continue;
       const eventValue = object.metadata.annotations["helm.sh/hook"];
       if (typeof eventValue !== "string") continue;
@@ -444,8 +468,8 @@ export function hideSecretDocuments(manifest: string): string {
   return parts.map((part, index) => {
     if (index % 2 === 1 || part.trim() === "") return part;
     try {
-      const document = parseAllDocuments(part).find((candidate) => candidate.errors.length === 0);
-      const object = document?.toJSON();
+      const document = parseHelmYamlDocuments(part).find((candidate) => candidate.errors.length === 0);
+      const object = document ? yamlDocumentValue(document) : undefined;
       if (!isRecord(object) || object.kind !== "Secret") return part;
       const sourceHeader = /^\s*(# Source:.*)$/mu.exec(part)?.[1];
       return `${sourceHeader === undefined ? "" : `${sourceHeader}\n`}# HIDDEN: The Secret output has been suppressed\n`;
@@ -469,6 +493,8 @@ export async function executeReleaseHookEvent(
       !(options.excludeHookNames ?? []).includes(String(hook.name ?? "")))
     .sort((left, right) => Number(left.weight ?? 0) - Number(right.weight ?? 0) || String(left.name ?? "").localeCompare(String(right.name ?? "")));
   let activeRecord = record;
+  const successfulCleanup: Record<string, unknown>[][] = [];
+  const successfulHooks: Array<{ hook: Record<string, unknown>; resources: Record<string, unknown>[] }> = [];
   for (const hook of selected) {
     const originalIndex = hooks.indexOf(hook);
     const declaredPolicies = Array.isArray(hook.delete_policies) ? hook.delete_policies.map(String) : [];
@@ -491,7 +517,8 @@ export async function executeReleaseHookEvent(
       };
       activeRecord = { ...activeRecord, hooks };
       await storage.update(activeRecord, options);
-      if (policies.includes("hook-succeeded") && !options.deferHookCleanup) await deleteReleaseHookResources(api, resourceObjects, options.timeoutMs ?? 300_000);
+      successfulHooks.push({ hook, resources: resourceObjects });
+      if (policies.includes("hook-succeeded") && !options.deferHookCleanup) successfulCleanup.push(resourceObjects);
     } catch (error) {
       hooks[originalIndex] = {
         ...hooks[originalIndex],
@@ -503,6 +530,8 @@ export async function executeReleaseHookEvent(
       } catch {
         // Keep the hook error as the primary install failure.
       }
+      await outputHookLogs(api, hook, resourceObjects, "hook-failed", options);
+      for (const entry of successfulHooks.reverse()) await outputHookLogs(api, entry.hook, entry.resources, "hook-succeeded", options);
       if (policies.includes("hook-failed")) {
         try {
           await deleteReleaseHookResources(api, resourceObjects, options.timeoutMs ?? 300_000);
@@ -510,10 +539,52 @@ export async function executeReleaseHookEvent(
           // Keep the hook error as the primary install failure.
         }
       }
+      for (const resources of successfulCleanup) {
+        try {
+          await deleteReleaseHookResources(api, resources, options.timeoutMs ?? 300_000);
+        } catch {
+          // Keep the hook failure as the primary error.
+        }
+      }
       throw new Error(`failed ${event}: warning: Hook ${event} ${String(hook.path ?? "")} failed: ${errorMessage(error)}`, { cause: error });
     }
   }
+  for (const entry of successfulHooks.reverse()) await outputHookLogs(api, entry.hook, entry.resources, "hook-succeeded", options);
+  for (const resources of successfulCleanup.reverse()) await deleteReleaseHookResources(api, resources, options.timeoutMs ?? 300_000);
   return activeRecord;
+}
+
+async function outputHookLogs(
+  api: KubernetesObjectApi,
+  hook: Record<string, unknown>,
+  resources: readonly Record<string, unknown>[],
+  policy: string,
+  options: InstallChartOptions,
+): Promise<void> {
+  if (!options.onHookLog || !(api instanceof HelmKubernetesObjectApi) ||
+    !Array.isArray(hook.output_log_policies) || !hook.output_log_policies.includes(policy)) return;
+  for (const resource of resources) {
+    if (resource.kind !== "Pod" && resource.kind !== "Job") continue;
+    const metadata = isRecord(resource.metadata) ? resource.metadata : {};
+    const name = String(metadata.name ?? "");
+    const namespace = String(metadata.namespace || options.namespace || "default");
+    try {
+      const pods = await api.list("v1", "Pod", namespace, undefined, undefined, undefined,
+        resource.kind === "Pod" ? `metadata.name=${name}` : undefined,
+        resource.kind === "Job" ? `job-name=${name}` : undefined);
+      for (const pod of pods.items) {
+        const item = pod as unknown as Record<string, unknown>;
+        const podName = isRecord(item.metadata) ? String(item.metadata.name ?? "") : "";
+        const spec = isRecord(item.spec) ? item.spec : {};
+        for (const container of Array.isArray(spec.containers) ? spec.containers.filter(isRecord) : []) {
+          const containerName = String(container.name ?? "");
+          options.onHookLog(await api.readPodLog(namespace, podName, containerName));
+        }
+      }
+    } catch (error) {
+      options.onHookLog(`Unable to read hook logs for ${name}: ${errorMessage(error)}\n`);
+    }
+  }
 }
 
 export async function deleteReleaseHookResources(api: KubernetesObjectApi, resources: readonly Record<string, unknown>[], timeoutMs: number): Promise<void> {
@@ -521,7 +592,7 @@ export async function deleteReleaseHookResources(api: KubernetesObjectApi, resou
     if (resource.kind === "CustomResourceDefinition") continue;
     const current = await readResource(api, resource);
     if (!current) continue;
-    await api.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, false, "Background");
+    await api.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, undefined, "Background");
     const startedAt = Date.now();
     while (await readResource(api, resource)) {
       if (Date.now() - startedAt >= timeoutMs) throw new Error(`timed out waiting for hook resource ${resourceString(resource)} to be deleted`);
@@ -559,25 +630,30 @@ function isKnownHookEvent(value: string): boolean {
   return ["pre-install", "post-install", "pre-delete", "post-delete", "pre-upgrade", "post-upgrade", "pre-rollback", "post-rollback", "test", "test-success"].includes(value);
 }
 
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+async function delay(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  await sleep(milliseconds, undefined, signal === undefined ? undefined : { signal });
 }
 
 export function parseResources(manifest: string): Record<string, unknown>[] {
   const resources: Record<string, unknown>[] = [];
-  for (const document of parseAllDocuments(manifest)) {
-    if (document.errors.length > 0) throw document.errors[0];
-    const object = document.toJSON();
-    if (object === null) continue;
+  const append = (object: unknown, inheritedVersion?: string, inheritedKind?: string): void => {
+    if (object === null) return;
     if (!isRecord(object)) throw new Error("unable to build Kubernetes objects from release manifest: expected a mapping");
-    if (object.kind === "List" && Array.isArray(object.items)) {
-      for (const item of object.items) if (isRecord(item)) resources.push(item);
-      continue;
+    const kind = typeof object.kind === "string" ? object.kind : inheritedKind;
+    const apiVersion = typeof object.apiVersion === "string" ? object.apiVersion : inheritedVersion;
+    if (kind?.endsWith("List") && Array.isArray(object.items)) {
+      const itemKind = kind === "List" ? undefined : kind.slice(0, -4);
+      for (const item of object.items) append(item, apiVersion, itemKind);
+      return;
     }
-    if (typeof object.kind !== "string" || !isRecord(object.metadata) || typeof object.metadata.name !== "string") {
+    if (kind === undefined || !isRecord(object.metadata) || typeof object.metadata.name !== "string") {
       throw new Error("unable to build Kubernetes objects from release manifest: resource kind and metadata.name are required");
     }
-    resources.push(object);
+    resources.push({ ...(apiVersion === undefined ? {} : { apiVersion }), ...object, kind });
+  };
+  for (const document of parseHelmYamlDocuments(manifest, true)) {
+    if (document.errors.length > 0) throw document.errors[0];
+    append(yamlDocumentValue(document, true));
   }
   return resources;
 }
@@ -635,7 +711,9 @@ export async function waitForResources(
   strategy: HelmWaitStrategy = "legacy",
   kubeConfig?: KubeConfig,
   rateLimiter?: KubernetesRequestRateLimiter,
+  signal?: AbortSignal,
 ): Promise<void> {
+  signal?.throwIfAborted();
   if (strategy === "hookOnly") return;
   if (strategy === "watcher") {
     if (!kubeConfig) throw new Error("Kubernetes configuration is required for watcher wait strategy");
@@ -644,7 +722,7 @@ export async function waitForResources(
     const controllers = new Set<AbortController>();
     const watcherRateLimiter = rateLimiter ?? getHelmKubeRequestRateLimiter();
     try {
-      await Promise.all(resources.map((resource) => waitForWatchedResource(api, watcher, resource, waitForJobs, deadline, controllers, watcherRateLimiter)));
+      await Promise.all(resources.map((resource) => waitForWatchedResource(api, watcher, resource, waitForJobs, deadline, controllers, watcherRateLimiter, signal)));
     } catch (error) {
       for (const controller of controllers) controller.abort();
       throw error;
@@ -656,6 +734,7 @@ export async function waitForResources(
   const startedAt = Date.now();
   for (const resource of waitable) {
     while (true) {
+      signal?.throwIfAborted();
       const current = await readResource(api, resource);
       if (!current) throw new Error(`resource ${resourceString(resource)} was not found while waiting for readiness`);
       const failure = resourceReadinessFailure(resource, current, waitForJobs, "legacy");
@@ -663,7 +742,7 @@ export async function waitForResources(
       if (await isResourceReady(api, resource, current, waitForJobs, "legacy")) break;
       const elapsed = Date.now() - startedAt;
       if (elapsed >= timeoutMs) throw new Error(`timed out waiting for the condition on ${resourceString(resource)}`);
-      await delay(Math.min(2_000, Math.max(0, timeoutMs - elapsed)));
+      await delay(Math.min(2_000, Math.max(0, timeoutMs - elapsed)), signal);
     }
   }
 }
@@ -676,7 +755,9 @@ async function waitForWatchedResource(
   deadline: number,
   controllers: Set<AbortController>,
   rateLimiter: KubernetesRequestRateLimiter,
+  signal?: AbortSignal,
 ): Promise<void> {
+  signal?.throwIfAborted();
   let current = await readResource(api, resource);
   if (!current) throw new Error(`resource ${resourceString(resource)} was not found while waiting for readiness`);
   while (true) {
@@ -689,13 +770,14 @@ async function waitForWatchedResource(
     const name = String(metadata.name ?? "");
     if (name === "") throw new Error(`resource ${resourceString(resource)} has no name while waiting for readiness`);
     const watchPath = await getResourceWatchPath(api, resource);
-    await waitForWatchRateLimit(rateLimiter, deadline, resource);
+    await waitForWatchRateLimit(rateLimiter, deadline, resource, signal);
     const outcome = await new Promise<"ready" | "reconnect">((resolve, reject) => {
       let controller: AbortController | undefined;
       let settled = false;
       const timer = setTimeout(() => finish(new Error(`timed out waiting for the condition on ${resourceString(resource)}`)), Math.max(1, remaining));
       const cleanup = (): void => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         if (controller) {
           controllers.delete(controller);
           controller.abort();
@@ -708,6 +790,9 @@ async function waitForWatchedResource(
         if (error) reject(error);
         else resolve(result ?? "reconnect");
       };
+      const onAbort = (): void => finish(signal?.reason instanceof Error ? signal.reason : new Error("release operation interrupted"));
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) { onAbort(); return; }
       const watchError = (error: unknown): void => {
         const statusCode = isRecord(error) ? Number(error.statusCode ?? error.code) : undefined;
         const errorName = error instanceof Error ? error.name : "";
@@ -758,13 +843,14 @@ async function waitForWatchRateLimit(
   rateLimiter: KubernetesRequestRateLimiter,
   deadline: number,
   resource: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<void> {
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new Error(`timed out waiting for the condition on ${resourceString(resource)}`);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error(`timed out waiting for the condition on ${resourceString(resource)}`)), Math.max(1, remaining));
   try {
-    await rateLimiter.wait(controller.signal);
+    await rateLimiter.wait(signal ? AbortSignal.any([controller.signal, signal]) : controller.signal);
   } catch (error) {
     if (Date.now() >= deadline) throw new Error(`timed out waiting for the condition on ${resourceString(resource)}`);
     throw error;
@@ -1179,6 +1265,7 @@ export async function applyResource(
   options: InstallChartOptions,
   dryRun: boolean,
   existing?: Record<string, unknown>,
+  previous?: Record<string, unknown>,
 ): Promise<void> {
   if (options.forceReplace && existing) {
     if (options.forceConflicts) throw new Error("forceReplace cannot be used with forceConflicts");
@@ -1194,17 +1281,14 @@ export async function applyResource(
   }
   if (options.serverSideApply === false) {
     if (existing) {
-      const metadata = isRecord(resource.metadata) ? resource.metadata : {};
-      const existingMetadata = isRecord(existing.metadata) ? existing.metadata : {};
-      const resourceVersion = typeof existingMetadata.resourceVersion === "string" ? existingMetadata.resourceVersion : undefined;
-      await api.patch(
-        { ...resource, metadata: { ...metadata, ...(resourceVersion === undefined ? {} : { resourceVersion }) } },
-        undefined,
-        dryRun ? "All" : undefined,
-        releaseFieldManager,
-        undefined,
-        PatchStrategy.StrategicMergePatch,
-      );
+      const patch = createResourceMergePatch(previous ?? {}, resource, existing);
+      if (Object.keys(patch).length === 0) return;
+      const metadata = isRecord(existing.metadata) ? existing.metadata : {};
+      if (typeof metadata.resourceVersion === "string") {
+        patch.metadata = { ...(isRecord(patch.metadata) ? patch.metadata : {}), resourceVersion: metadata.resourceVersion };
+      }
+      if (!(api instanceof HelmKubernetesObjectApi)) throw new Error("client-side updates require the Helm Kubernetes client");
+      await api.patchDocument(resource, patch, dryRun, releaseFieldManager);
     } else if (dryRun) await api.create(resource, undefined, "All");
     else await api.create(resource);
     return;
@@ -1258,14 +1342,34 @@ export async function validateInstallResources(
     readonly takeOwnership?: boolean;
     readonly isUpgrade?: boolean;
   },
-): Promise<void> {
+): Promise<Map<Record<string, unknown>, Record<string, unknown> | undefined>> {
+  const existing = new Map<Record<string, unknown>, Record<string, unknown> | undefined>();
   if (!options.disableOpenApiValidation) {
     validateKubernetesResources(resources, await fetchKubernetesOpenApiV2(options));
   }
-  if (options.isUpgrade) return;
-  for (const resource of resources) {
+  if (options.isUpgrade) return existing;
+  await processResourceBatches(resources, async (resource) => {
     const current = await readResource(api, resource);
     if (current && !options.takeOwnership) checkResourceOwnership(current, options.releaseName, options.namespace ?? "default");
+    existing.set(resource, current);
+  });
+  return existing;
+}
+
+async function processResourceBatches(
+  resources: readonly Record<string, unknown>[],
+  operation: (resource: Record<string, unknown>) => Promise<void>,
+): Promise<void> {
+  let start = 0;
+  while (start < resources.length) {
+    const first = resources[start];
+    let end = start + 1;
+    while (end < resources.length && end - start < 16 &&
+      resources[end]?.apiVersion === first?.apiVersion && resources[end]?.kind === first?.kind) end += 1;
+    const results = await Promise.allSettled(resources.slice(start, end).map(operation));
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure?.status === "rejected") throw failure.reason;
+    start = end;
   }
 }
 
@@ -1317,8 +1421,4 @@ function isAlreadyExists(error: unknown): boolean {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

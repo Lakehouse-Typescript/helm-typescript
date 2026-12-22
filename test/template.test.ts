@@ -55,6 +55,41 @@ test("reports nil string arguments at the Helm template function call site", () 
   });
 });
 
+test("formats recursive include guard errors with Helm's chained trace", () => {
+  const error = new TemplateExecutionError(
+    "cycle-b",
+    1,
+    24,
+    'include "cycleA" .',
+    "rendering template has a nested reference name: cycleA: unable to execute template",
+    undefined,
+    "include",
+    undefined,
+    "cycleB",
+  );
+  error.addOuterTemplateFrame({
+    templateName: "cycle-a",
+    executionName: "cycleA",
+    line: 1,
+    column: 24,
+    operation: 'include "cycleB" .',
+    functionName: "include",
+  });
+  error.addOuterTemplateFrame({
+    templateName: "base",
+    executionName: "base",
+    line: 1,
+    column: 3,
+    operation: 'include "cycleA" .',
+    functionName: "include",
+  });
+
+  assert.equal(
+    formatTemplateExecutionError(error),
+    'template: base:1:3: executing "base" at <include "cycleA" .>: error calling include: template: cycle-a:1:24: executing "cycleA" at <include "cycleB" .>: error calling include: template: cycle-b:1:24: executing "cycleB" at <include "cycleA" .>: error calling include: rendering template has a nested reference name: cycleA: unable to execute template',
+  );
+});
+
 test("ranges over integers with Go-compatible types and rejects unsupported values", async () => {
   const engine = new TemplateEngine();
   engine.add("integer-range", `{{ range 3 }}{{ . }},{{ else }}empty{{ end }}|{{ range $item := 2 }}{{$item}}{{ end }}|{{ range -1 }}bad{{ else }}empty{{ end }}`);
@@ -386,6 +421,65 @@ test("async template rendering awaits functions in pipelines, branches, includes
   assert.equal(engine.render("sync", { Values: { host: "example.test" } }), "");
 });
 
+test("tracks template recursion independently across concurrent renders", async () => {
+  const engine = new TemplateEngine();
+  engine.add("plain", "ok");
+
+  const rendered = await Promise.all(Array.from({ length: 1_005 }, () => engine.renderAsync("plain", {})));
+  assert.equal(rendered.length, 1_005);
+  assert.ok(rendered.every((value) => value === "ok"));
+});
+
+test("isolates tpl definitions across concurrent renders", async () => {
+  const engine = new TemplateEngine();
+  engine.add("render", "{{ tpl .Values.source . }}");
+
+  const rendered = await Promise.all([
+    engine.renderAsync("render", { Values: { source: '{{ define "shared" }}first{{ end }}{{ include "shared" . }}' } }),
+    engine.renderAsync("render", { Values: { source: '{{ define "shared" }}second{{ end }}{{ include "shared" . }}' } }),
+  ]);
+
+  assert.deepEqual(rendered, ["first", "second"]);
+});
+
+test("matches Helm include recursion handling for repeated and recursive templates", async () => {
+  const repeated = new TemplateEngine();
+  const phrase = "All work and no play makes Jack a dull boy";
+  repeated.add("overlook", `{{- define "overlook" -}}${phrase}\n{{- end -}}`);
+  repeated.add("quote", Array.from({ length: 4_000 }, () => '{{- include "overlook" . -}}').join(""));
+  assert.equal(await repeated.renderAsync("quote", {}), phrase.repeat(4_000));
+
+  const syncRepeated = new TemplateEngine();
+  syncRepeated.add("overlook", `{{- define "overlook" -}}${phrase}\n{{- end -}}`);
+  syncRepeated.add("quote", Array.from({ length: 4_000 }, () => '{{- include "overlook" . -}}').join(""));
+  assert.equal(syncRepeated.render("quote", {}), phrase.repeat(4_000));
+
+  const recursive = new TemplateEngine();
+  recursive.add("base", '{{ include "cycleA" . }}');
+  recursive.add("cycle-a", '{{ define "cycleA" }}{{ include "cycleB" . }}{{ end }}');
+  recursive.add("cycle-b", '{{ define "cycleB" }}{{ include "cycleA" . }}{{ end }}');
+  await assert.rejects(
+    () => recursive.renderAsync("base", {}),
+    (error: unknown) => error instanceof TemplateExecutionError &&
+      error.detail === "rendering template has a nested reference name: cycleA: unable to execute template",
+  );
+
+  const syncRecursive = new TemplateEngine();
+  syncRecursive.add("base", '{{ include "cycleA" . }}');
+  syncRecursive.add("cycle-a", '{{ define "cycleA" }}{{ include "cycleB" . }}{{ end }}');
+  syncRecursive.add("cycle-b", '{{ define "cycleB" }}{{ include "cycleA" . }}{{ end }}');
+  assert.throws(
+    () => syncRecursive.render("base", {}),
+    (error: unknown) => error instanceof TemplateExecutionError &&
+      error.detail === "rendering template has a nested reference name: cycleA: unable to execute template",
+  );
+
+  const deepTemplate = new TemplateEngine({ maxRecursion: 5_000 });
+  deepTemplate.add("entry", '{{ template "loop" . }}');
+  deepTemplate.add("loop", '{{ define "loop" }}{{ template "loop" . }}{{ end }}');
+  assert.throws(() => deepTemplate.render("entry", {}), /template recursion limit exceeded/u);
+});
+
 test("supports with scope, else-if and else-with branches, pipelines, and strict missing keys", () => {
   const engine = new TemplateEngine();
   engine.add("scope", `{{- if .Values.settings }}{{ with .Values.settings }}{{ .mode | upper }}{{ end }}{{ else if .Values.fallback }}fallback{{ else }}empty{{ end }}
@@ -629,6 +723,52 @@ test("uses bytewise string ordering for comparisons and sortAlpha", () => {
   const engine = new TemplateEngine();
   engine.add("ordering", "{{ index (sortAlpha (list \"b\" \"a\" \"A\")) 0 }} {{ lt \"A\" \"a\" }}");
   assert.equal(engine.render("ordering", {}), "A true");
+});
+
+test("matches Sprig scalar, nil, and byte-slice sorting behavior", () => {
+  const engine = new TemplateEngine();
+  engine.add("sprig-sort-scalars", '{{ toJson (sortAlpha 5) }}|{{ toJson (sortAlpha nil) }}|{{ toJson (sortAlpha (list nil "x")) }}|{{ has 1 nil }}|{{ join "," (reverse .Values.bytes) }}|{{ join "," (sortAlpha .Values.bytes) }}');
+
+  assert.equal(
+    engine.render("sprig-sort-scalars", { Values: { bytes: Buffer.from([10, 2]) } }),
+    '["5"]|["\\u003cnil\\u003e"]|["x"]|false|2,10|10,2',
+  );
+});
+
+test("matches Sprig quote and squote nil and apostrophe behavior", () => {
+  const engine = new TemplateEngine();
+  engine.add("sprig-quotes", '{{ quote nil "it\'s" }}|{{ squote nil "it\'s" }}');
+
+  assert.equal(engine.render("sprig-quotes", {}), '"it\'s"|\'it\'s\'');
+});
+
+test("matches Sprig list-helper type and nil errors", () => {
+  const cases = [
+    ["first 1", "Cannot find first on type int"],
+    ["mustLast 1", "Cannot find last on type int"],
+    ["rest 1", "Cannot find rest on type int"],
+    ["mustInitial 1", "Cannot find initial on type int"],
+    ["append 1 2", "Cannot push on type int"],
+    ["mustPrepend 1 2", "Cannot prepend on type int"],
+    ["chunk 2 1", "Cannot chunk type int"],
+    ["mustReverse 1", "Cannot find reverse on type int"],
+    ["uniq 1", "Cannot find uniq on type int"],
+    ["mustCompact 1", "Cannot compact on type int"],
+    ["without 1 2", "Cannot find without on type int"],
+    ["concat 1", "Cannot concat type int as list"],
+    ["mustHas 1 2", "Cannot find has on type int"],
+    ["first nil", "runtime error: invalid memory address or nil pointer dereference"],
+  ] as const;
+
+  for (const [expression, message] of cases) {
+    const engine = new TemplateEngine();
+    engine.add("invalid-list", `{{ ${expression} }}`);
+    assert.throws(() => engine.render("invalid-list", {}), (error: unknown) => {
+      assert.ok(error instanceof TemplateExecutionError);
+      assert.ok(formatTemplateExecutionError(error).includes(message));
+      return true;
+    }, expression);
+  }
 });
 
 test("supports Helm list, string-splitting, sequence, and nested lookup functions", () => {

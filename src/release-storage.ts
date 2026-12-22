@@ -1,3 +1,4 @@
+import { isRecord } from "./record.js";
 import { getServers } from "node:dns";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -9,6 +10,7 @@ import { request as undiciRequest } from "undici";
 import { getHelmEnvironment } from "./environment.js";
 import { parseGoFloat32 } from "./go-float.js";
 import { getKubernetesRequestRateLimiter, type KubernetesRequestRateLimiter } from "./kubernetes-rate-limiter.js";
+import { kubernetesErrorMessage } from "./kubernetes-errors.js";
 import { parseYamlDocument, type Values } from "./yaml.js";
 
 interface KubernetesExecPluginFailure {
@@ -88,6 +90,8 @@ export interface HelmReleaseStorageRecord {
 }
 
 export interface HelmReleaseStorageOptions {
+  readonly signal?: AbortSignal;
+  readonly onHookLog?: (message: string) => void;
   readonly namespace?: string;
   readonly selector?: string;
   readonly kubeConfig?: string;
@@ -378,6 +382,7 @@ export class KubernetesReleaseStorage implements WritableReleaseStorage {
         connect_timeout: 30,
         prepare: false,
         unref_sockets: true,
+        onnotice: () => undefined,
       });
     }
     if (!this.sqlSchemaPromise) {
@@ -455,6 +460,7 @@ interface ConfigurableApiClient {
 }
 
 export interface HelmKubeTransportOptions {
+  readonly signal?: AbortSignal;
   readonly groups?: readonly string[];
   readonly tableResources?: boolean;
   readonly onResponse?: (requestUrl: string, body: string) => void;
@@ -464,9 +470,10 @@ export interface HelmKubeTransportOptions {
 }
 
 export function getHelmKubeRateLimitOptions(
-  options: Pick<HelmReleaseStorageOptions, "qps" | "burstLimit"> = {},
-): Pick<HelmKubeTransportOptions, "qps" | "burstLimit"> {
+  options: Pick<HelmReleaseStorageOptions, "qps" | "burstLimit" | "signal"> = {},
+): Pick<HelmKubeTransportOptions, "qps" | "burstLimit" | "signal"> {
   return {
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
     ...(options.qps === undefined ? {} : { qps: options.qps }),
     ...(options.burstLimit === undefined ? {} : { burstLimit: options.burstLimit }),
   };
@@ -475,8 +482,9 @@ export function getHelmKubeRateLimitOptions(
 export function getHelmKubeRequestRateLimiter(
   options: Pick<HelmReleaseStorageOptions, "qps" | "burstLimit"> = {},
 ): KubernetesRequestRateLimiter {
+  const qps = options.qps ?? parseHelmQps(process.env.HELM_QPS);
   return getKubernetesRequestRateLimiter({
-    qps: options.qps ?? parseHelmQps(process.env.HELM_QPS),
+    qps: qps === 0 ? 50 : qps,
     burstLimit: options.burstLimit ?? parseHelmInteger(process.env.HELM_BURST_LIMIT, 100),
   });
 }
@@ -503,7 +511,8 @@ export function installHelmKubeTransport(api: unknown, options: HelmKubeTranspor
       if (body !== undefined && typeof body !== "string") {
         throw new Error("Kubernetes release listing does not support a request body");
       }
-      const signal = request.getSignal();
+      const requestSignal = request.getSignal();
+      const signal = options.signal && requestSignal ? AbortSignal.any([options.signal, requestSignal]) : options.signal ?? requestSignal;
       const dispatcher = request.getDispatcher();
       const promise = (async () => {
         await rateLimiter.wait(signal);
@@ -988,12 +997,8 @@ function loadHelmDefaultKubeConfig(kubeConfig: KubeConfig): void {
     return;
   }
 
-  delete process.env.KUBECONFIG;
-  try {
-    kubeConfig.loadFromDefault();
-  } finally {
-    process.env.KUBECONFIG = configuredFiles;
-  }
+  if (existsSync("/var/run/secrets/kubernetes.io/serviceaccount/token")) kubeConfig.loadFromCluster();
+  else kubeConfig.loadFromClusterAndUser({ name: "cluster", server: "http://localhost:8080", skipTLSVerify: false }, { name: "user" });
 }
 
 function allowHelmHttpKubernetesClusters(kubeConfig: KubeConfig): void {
@@ -1190,7 +1195,7 @@ function toStoredRelease(release: HelmReleaseStorageRecord): HelmStoredRelease {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return kubernetesErrorMessage(error);
 }
 
 function parseBoolean(value: string | undefined): boolean | undefined {
@@ -1198,8 +1203,4 @@ function parseBoolean(value: string | undefined): boolean | undefined {
   if (["1", "t", "T", "TRUE", "true", "True"].includes(value)) return true;
   if (["0", "f", "F", "FALSE", "false", "False"].includes(value)) return false;
   return undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

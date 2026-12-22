@@ -1,3 +1,4 @@
+import { satisfiesHelmVersion, validHelmConstraint } from "./helm-constraints.js";
 import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
 import { randomInt } from "node:crypto";
 import { lookup as lookupHost } from "node:dns/promises";
@@ -7,7 +8,7 @@ import { HELM_VERSION_INFO, parseHelmVersion } from "./helm-version.js";
 import type { ChartDependency, ChartFile, ChartMetadata, HelmChart } from "./chart.js";
 import { mergeChartValues } from "./values.js";
 import type { Values } from "./yaml.js";
-import { markGoJsonStruct, TemplateEngine, TemplateExecutionError, TemplateParseError, formatRequiredTemplateString, stringifyHelmYaml, type AsyncTemplateFunction, type TemplateEngineOptions } from "./template-engine.js";
+import { markGoStruct, TemplateEngine, TemplateExecutionError, TemplateParseError, formatRequiredTemplateString, stringifyHelmYaml, type AsyncTemplateFunction, type TemplateEngineOptions } from "./template-engine.js";
 import { parseYamlDocument } from "./yaml.js";
 import { compareUtf8 } from "./string-order.js";
 
@@ -44,6 +45,14 @@ export interface WriteRenderedChartOptions {
   readonly useReleaseName?: boolean;
   readonly skipHooks?: boolean;
   readonly skipTests?: boolean;
+}
+
+interface ChartTemplateEntry {
+  readonly file: ChartFile;
+  readonly name: string;
+  readonly basePath: string;
+  readonly data: Record<string, unknown>;
+  readonly renderable: boolean;
 }
 
 interface RenderedManifestDocument {
@@ -122,15 +131,23 @@ export async function renderChartAsync(chart: HelmChart, options: AsyncRenderOpt
     resolvedOptions = { ...withoutNameTemplate, name };
   }
   const plan = prepareChartRender(chart, resolvedOptions, Object.keys(functions));
-  const rendered = new Map<string, string>();
-  for (const entry of plan.templateEntries) {
+  const renderedByName = new Map<string, string>();
+  const entriesInExecutionOrder = [...plan.templateEntries].sort(compareTemplateRegistrationOrder);
+  for (const entry of entriesInExecutionOrder) {
     if (!entry.renderable || path.posix.basename(entry.file.name).startsWith("_")) continue;
+    entry.data.Template = { Name: entry.name, BasePath: entry.basePath };
     try {
-      rendered.set(entry.name, await plan.engine.renderAsync(entry.name, entry.data, Object.keys(functions).length === 0 ? {} : { functions }));
+      const output = await plan.engine.renderAsync(entry.name, entry.data, Object.keys(functions).length === 0 ? {} : { functions });
+      renderedByName.set(entry.name, output.replaceAll("<no value>", ""));
     } catch (error) {
       if (error instanceof TemplateExecutionError) throw error;
       throw new Error(`rendering template ${entry.name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
+  }
+  const rendered = new Map<string, string>();
+  for (const entry of plan.templateEntries) {
+    const output = renderedByName.get(entry.name);
+    if (output !== undefined) rendered.set(entry.name, output);
   }
   if (options.includeCrds) collectChartCrds(chart, plan.values, chart.metadata.name, rendered);
   return rendered;
@@ -138,7 +155,7 @@ export async function renderChartAsync(chart: HelmChart, options: AsyncRenderOpt
 
 interface ChartRenderPlan {
   readonly engine: TemplateEngine;
-  readonly templateEntries: Array<{ file: ChartFile; name: string; data: Record<string, unknown>; renderable: boolean }>;
+  readonly templateEntries: ChartTemplateEntry[];
   readonly values: Values;
 }
 
@@ -170,7 +187,7 @@ function prepareChartRender(chart: HelmChart, options: RenderOptions, additional
     functions: functionsForParsing,
   };
   const engine = new TemplateEngine(engineOptions);
-  const templateEntries: Array<{ file: ChartFile; name: string; data: Record<string, unknown>; renderable: boolean }> = [];
+  const templateEntries: ChartTemplateEntry[] = [];
   collectChartTemplates(chart, values, chart.metadata.name, undefined, commonContext, templateEntries);
   const templatesForEngine = [...templateEntries].sort(compareTemplateRegistrationOrder);
   for (const entry of templatesForEngine) engine.add(entry.name, entry.file.data.toString("utf8"));
@@ -202,24 +219,32 @@ function collectChartTemplates(
   fullPath: string,
   alias: string | undefined,
   commonContext: Record<string, unknown>,
-  output: Array<{ file: ChartFile; name: string; data: Record<string, unknown>; renderable: boolean }>,
-): void {
+  output: ChartTemplateEntry[],
+): Record<string, unknown> {
   const metadata = alias ? { ...chart.metadata, name: alias } : chart.metadata;
   const basePath = `${fullPath}/templates`;
+  const subcharts = Object.create(null) as Record<string, unknown>;
+  const chartContext: Record<string, unknown> = {
+    Chart: metadataToTemplateMap({ ...chart, metadata }, values, fullPath === chart.metadata.name),
+    Capabilities: commonContext.Capabilities,
+    Files: makeFilesObject(chart.files),
+    Release: commonContext.Release,
+    Values: values,
+    Subcharts: subcharts,
+  };
+  const ownEntries: ChartTemplateEntry[] = [];
+  const dependencyEntries: ChartTemplateEntry[] = [];
+  const isLibrary = typeof metadata.type === "string" && metadata.type.toLowerCase() === "library";
   for (const file of [...chart.templates].sort((left, right) => compareUtf8(left.name, right.name))) {
+    if (isLibrary && !path.posix.basename(file.name).startsWith("_")) continue;
     const relativeName = file.name.slice("templates/".length);
     const name = `${basePath}/${relativeName}`;
-    output.push({
+    ownEntries.push({
       file,
       name,
-      data: {
-        ...commonContext,
-        Chart: metadataToTemplateMap({ ...chart, metadata }, values, fullPath === chart.metadata.name),
-        Values: values,
-        Files: makeFilesObject(chart.files),
-        Template: { Name: name, BasePath: basePath },
-      },
-      renderable: !(typeof metadata.type === "string" && metadata.type.toLowerCase() === "library"),
+      basePath,
+      data: chartContext,
+      renderable: !isLibrary,
     });
   }
 
@@ -233,16 +258,25 @@ function collectChartTemplates(
       throw new Error(`type mismatch on chart dependency ${JSON.stringify(dependencyName)}: expected a mapping`);
     }
     const childOverrides = isRecord(override) ? override : {};
-    const childValues = childOverrides;
-    collectChartTemplates(
+    const childContext = collectChartTemplates(
       dependency,
-      childValues,
+      childOverrides,
       `${fullPath}/charts/${dependencyName}`,
       declaration?.alias,
       commonContext,
-      output,
+      dependencyEntries,
     );
+    subcharts[dependencyName] = childContext;
   }
+
+  output.push(...ownEntries, ...dependencyEntries);
+  return chartContext;
+}
+
+export function getChartCrds(chart: HelmChart, values: Values): ReadonlyMap<string, string> {
+  const crds = new Map<string, string>();
+  collectChartCrds(chart, values, chart.metadata.name, crds);
+  return crds;
 }
 
 function collectChartCrds(chart: HelmChart, values: Values, fullPath: string, output: Map<string, string>): void {
@@ -372,6 +406,10 @@ function coalescePreparedChartValues(
   return values;
 }
 
+export function enabledChartDependencies(chart: HelmChart, values: Values): ResolvedChartDependency[] {
+  return resolveChartDependencies(chart).filter(({ declaration }) => !declaration || dependencyEnabled(declaration, values));
+}
+
 function resolveChartDependencies(chart: HelmChart): ResolvedChartDependency[] {
   const dependencies: ResolvedChartDependency[] = [];
   const matched = new Set<number>();
@@ -382,9 +420,9 @@ function resolveChartDependencies(chart: HelmChart): ResolvedChartDependency[] {
     const index = chart.dependencies.findIndex((dependency) => {
       const actualVersion = parseHelmVersion(dependency.metadata.version);
       return dependency.metadata.name === declaration.name &&
-        semver.validRange(declaration.version) !== null &&
+        validHelmConstraint(declaration.version) &&
         actualVersion !== undefined &&
-        semver.satisfies(actualVersion, declaration.version);
+        satisfiesHelmVersion(actualVersion, declaration.version);
     });
     if (index < 0) continue;
     const dependency = chart.dependencies[index];
@@ -571,7 +609,7 @@ export function formatRenderedChart(
     if (left.crd !== right.crd) return left.crd ? -1 : 1;
     if (left.hook !== right.hook) return left.hook ? 1 : -1;
     const kindOrder = kindRank(left.kind) - kindRank(right.kind);
-    return kindOrder;
+    return kindOrder || (kindRank(left.kind) === installOrder.length ? compareUtf8(left.kind, right.kind) : 0);
   });
 
   const manifests = included.filter((document) => !document.hook)
@@ -616,7 +654,7 @@ function collectRenderedDocuments(rendered: ReadonlyMap<string, string>, include
         name: parsed.name,
         hook: parsed.hook,
         testHook: parsed.testHook,
-        crd: source.includes("/crds/"),
+        crd: /^[^/]+\/(?:charts\/[^/]+\/)*crds\//u.test(source),
       });
     }
   }
@@ -691,7 +729,7 @@ function compareRenderedManifests(
   if (left.crd !== right.crd) return left.crd ? -1 : 1;
   if (left.hook !== right.hook) return left.hook ? 1 : -1;
   const kindOrder = kindRank(left.kind) - kindRank(right.kind);
-  return kindOrder || compareUtf8(left.source, right.source);
+  return kindOrder || (kindRank(left.kind) === installOrder.length ? compareUtf8(left.kind, right.kind) : 0) || compareUtf8(left.source, right.source);
 }
 
 function metadataToTemplateMap(chart: HelmChart, values: Values, isRoot: boolean): Record<string, unknown> {
@@ -765,7 +803,7 @@ function makeCapabilities(
   additionalVersions: readonly string[] = [],
   serverVersions?: readonly string[],
 ): Record<string, unknown> {
-  const version = semver.parse(kubeVersion);
+  const version = semver.parse(parseHelmVersion(kubeVersion) ?? "");
   if (!version) throw new Error(`invalid Kubernetes version ${JSON.stringify(kubeVersion)}`);
   const defaultVersions = [
     "v1",
@@ -830,34 +868,35 @@ function makeCapabilities(
     ...(serverVersions ?? defaultVersions),
     ...additionalVersions,
   ];
-  const kubeVersionValue = markGoJsonStruct({
+  const normalizedVersion = kubeVersion.split(/[-+]/u, 1)[0] ?? kubeVersion;
+  const kubeVersionValue = markGoStruct({
     Version: kubeVersion.startsWith("v") ? kubeVersion : `v${kubeVersion}`,
     GitVersion: kubeVersion.startsWith("v") ? kubeVersion : `v${kubeVersion}`,
-    String: `v${version.major}.${version.minor}.${version.patch}`,
+    String: normalizedVersion,
     Major: String(version.major),
     Minor: String(version.minor),
   }, [
-    ["Version", "Version"],
-    ["Major", "Major"],
-    ["Minor", "Minor"],
+    ["Version", "Version", "version"],
+    ["Major", "Major", "major"],
+    ["Minor", "Minor", "minor"],
+  ], `{${kubeVersion} ${normalizedVersion} ${version.major} ${version.minor}}`);
+  const helmVersion = markGoStruct({ ...HELM_VERSION_INFO }, [
+    ["Version", "version", "version", true],
+    ["GitCommit", "git_commit", "gitcommit", true],
+    ["GitTreeState", "git_tree_state", "gittreestate", true],
+    ["GoVersion", "go_version", "goversion", true],
+    ["KubeClientVersion", "kube_client_version", "kubeclientversion"],
   ]);
-  const helmVersion = markGoJsonStruct({ ...HELM_VERSION_INFO }, [
-    ["Version", "version", true],
-    ["GitCommit", "git_commit", true],
-    ["GitTreeState", "git_tree_state", true],
-    ["GoVersion", "go_version", true],
-    ["KubeClientVersion", "kube_client_version"],
-  ]);
-  return markGoJsonStruct({
+  return markGoStruct({
     KubeVersion: kubeVersionValue,
     APIVersions: Object.assign(versions, {
       __templateMethods: { Has: (args: unknown[]) => versions.includes(String(args[0] ?? "")) },
     }),
     HelmVersion: helmVersion,
   }, [
-    ["KubeVersion", "KubeVersion"],
-    ["APIVersions", "APIVersions"],
-    ["HelmVersion", "HelmVersion"],
+    ["KubeVersion", "KubeVersion", "kubeversion"],
+    ["APIVersions", "APIVersions", "apiversions"],
+    ["HelmVersion", "HelmVersion", "helmversion"],
   ]);
 }
 
@@ -911,17 +950,16 @@ function globMatch(pattern: string, name: string): boolean {
 }
 
 function normalizeKubeVersion(version: string): string {
-  const normalized = version.startsWith("v") ? version : `v${version}`;
-  const parsed = semver.parse(normalized);
-  if (!parsed) throw new Error(`invalid Kubernetes version ${JSON.stringify(version)}`);
-  return `v${parsed.version}`;
+  const normalized = parseHelmVersion(version);
+  if (!normalized) throw new Error(`invalid Kubernetes version ${JSON.stringify(version)}`);
+  return version.startsWith("v") ? version : `v${version}`;
 }
 
 function validateKubeVersion(chart: HelmChart, kubeVersion: string): void {
   const constraint = chart.metadata.kubeVersion;
   if (!constraint) return;
-  if (!semver.validRange(constraint)) throw new Error(`chart Kubernetes version constraint ${JSON.stringify(constraint)} is invalid`);
-  if (!semver.satisfies(kubeVersion, constraint)) {
+  if (!validHelmConstraint(constraint)) throw new Error(`chart Kubernetes version constraint ${JSON.stringify(constraint)} is invalid`);
+  if (!satisfiesHelmVersion(kubeVersion, constraint)) {
     throw new Error(`chart requires Kubernetes version ${constraint}, but ${kubeVersion} is configured`);
   }
 }

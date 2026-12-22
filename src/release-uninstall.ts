@@ -1,5 +1,7 @@
+import { isRecord } from "./record.js";
+import { parseHelmYamlDocuments, yamlDocumentValue } from "./yaml.js";
+import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
 import { KubernetesObjectApi, VersionApi } from "@kubernetes/client-node";
-import { parseAllDocuments } from "yaml";
 import { getHelmEnvironment } from "./environment.js";
 import {
   createHelmKubeConfig,
@@ -13,7 +15,7 @@ import {
   type HelmStoredRelease,
   type WritableReleaseStorage,
 } from "./release-storage.js";
-import { executeReleaseHookEvent, type InstallChartOptions } from "./release-install.js";
+import { executeReleaseHookEvent, type HelmWaitSetting, type InstallChartOptions } from "./release-install.js";
 
 const uninstallKindOrder = [
   "ValidatingWebhookConfiguration", "MutatingWebhookConfiguration", "APIService", "Ingress", "IngressClass", "Service",
@@ -30,7 +32,7 @@ export interface UninstallReleaseOptions extends HelmReleaseStorageOptions {
   readonly ignoreNotFound?: boolean;
   readonly keepHistory?: boolean;
   readonly disableHooks?: boolean;
-  readonly wait?: boolean;
+  readonly wait?: HelmWaitSetting;
   readonly timeoutMs?: number;
   readonly description?: string;
   readonly cascade?: "background" | "foreground" | "orphan";
@@ -53,7 +55,7 @@ export async function uninstallRelease(
   const versionApi = kubeConfig.makeApiClient(VersionApi);
   installHelmKubeTransport(versionApi, { groups, ...getHelmKubeRateLimitOptions(options) });
   await getKubernetesServerVersion(versionApi, kubeConfig);
-  const objectApi = KubernetesObjectApi.makeApiClient(kubeConfig);
+  const objectApi = HelmKubernetesObjectApi.makeApiClient(kubeConfig);
   installHelmKubeTransport(objectApi, { groups, ...getHelmKubeRateLimitOptions(options) });
 
   const history = (await storage.list(scopedOptions))
@@ -121,7 +123,7 @@ export async function uninstallRelease(
         undefined,
         undefined,
         undefined,
-        false,
+        undefined,
         propagationPolicy(options.cascade),
       );
       deletedResources.push(resource);
@@ -131,7 +133,11 @@ export async function uninstallRelease(
     }
   }
 
-  if (options.wait && deletedResources.length > 0) {
+  if (errors.length > 0) {
+    throw new Error(`failed to delete release: ${options.releaseName}: ${errors.map((error) => error.message).join("; ")}`, { cause: errors[0] });
+  }
+
+  if (options.wait && options.wait !== "hookOnly" && deletedResources.length > 0) {
     try {
       await waitForResourceDeletion(objectApi, deletedResources, options.timeoutMs ?? 300_000);
     } catch (error) {
@@ -228,9 +234,9 @@ function releaseToStorageRecord(release: HelmStoredRelease): HelmReleaseStorageR
 
 function parseResources(manifest: string): Record<string, unknown>[] {
   const resources: Record<string, unknown>[] = [];
-  for (const document of parseAllDocuments(manifest)) {
+  for (const document of parseHelmYamlDocuments(manifest)) {
     if (document.errors.length > 0) throw document.errors[0];
-    const object = document.toJSON();
+    const object = yamlDocumentValue(document);
     if (object === null) continue;
     if (!isRecord(object)) throw new Error("unable to build Kubernetes objects from release manifest: expected a mapping");
     if (object.kind === "List" && Array.isArray(object.items)) {
@@ -320,8 +326,4 @@ function isNotFound(error: unknown): boolean {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

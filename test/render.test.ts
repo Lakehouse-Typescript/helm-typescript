@@ -232,6 +232,24 @@ test("drops null chart defaults before inheriting globals into subcharts", async
   }
 });
 
+test("drops nil subchart defaults before template key checks", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-subchart-nil-default-"));
+  try {
+    const childDirectory = path.join(directory, "charts", "child");
+    await mkdir(path.join(directory, "templates"), { recursive: true });
+    await mkdir(path.join(childDirectory, "templates"), { recursive: true });
+    await writeFile(path.join(directory, "Chart.yaml"), "apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n  - name: child\n    version: 1.0.0\n");
+    await writeFile(path.join(childDirectory, "Chart.yaml"), "apiVersion: v2\nname: child\nversion: 1.0.0\n");
+    await writeFile(path.join(childDirectory, "values.yaml"), "keyMapping:\n  password: null\n");
+    await writeFile(path.join(childDirectory, "templates", "test.yaml"), '{{- if hasKey .Values.keyMapping "password" -}}{{- printf "subPath: %s" (index .Values.keyMapping "password") -}}{{- else -}}subPath: fallback{{- end -}}\n');
+
+    const rendered = await renderChart(await loadChart(directory));
+    assert.equal(rendered.get("parent/charts/child/templates/test.yaml"), "subPath: fallback");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("null dependency overrides follow Helm's default-key coalescing", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-null-dependency-"));
   try {
@@ -283,6 +301,160 @@ test("renders aliased dependencies in Helm source order with inherited globals a
 
     const disabled = await renderChart(chart, { name: "demo", values: { redis: { enabled: false } } });
     assert.equal(disabled.has("parent/charts/redis/templates/child.yaml"), false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("exposes recursive Helm Subcharts contexts to parent and child templates", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-subcharts-context-"));
+  try {
+    const childDirectory = path.join(directory, "charts", "child");
+    const deepestDirectory = path.join(childDirectory, "charts", "deepest");
+    const disabledDirectory = path.join(directory, "charts", "disabled");
+    await mkdir(path.join(directory, "templates"), { recursive: true });
+    await mkdir(path.join(childDirectory, "templates"), { recursive: true });
+    await mkdir(path.join(deepestDirectory, "templates"), { recursive: true });
+    await mkdir(path.join(disabledDirectory, "templates"), { recursive: true });
+    await writeFile(path.join(directory, "Chart.yaml"), [
+      "apiVersion: v2",
+      "name: parent",
+      "version: 1.0.0",
+      "dependencies:",
+      "  - name: child",
+      "    alias: childAlias",
+      "    version: 1.0.0",
+      "    repository: file://charts/child",
+      "    condition: childAlias.enabled",
+      "  - name: disabled",
+      "    version: 1.0.0",
+      "    repository: file://charts/disabled",
+      "    condition: disabled.enabled",
+    ].join("\n") + "\n");
+    await writeFile(path.join(directory, "values.yaml"), "childAlias:\n  enabled: true\n  value: parent-child\n  deepAlias:\n    where: parent-deep\ndisabled:\n  enabled: false\nglobal:\n  shared: inherited\n");
+    await writeFile(path.join(directory, "templates", "context.yaml"), [
+      "apiVersion: v1",
+      "kind: ConfigMap",
+      "metadata:",
+      "  name: context",
+      "data:",
+      "  childName: {{ .Subcharts.childAlias.Chart.Name | quote }}",
+      "  childRoot: {{ .Subcharts.childAlias.Chart.IsRoot | quote }}",
+      "  childValue: {{ .Subcharts.childAlias.Values.value | quote }}",
+      "  childFile: {{ .Subcharts.childAlias.Files.author | printf \"%s\" | quote }}",
+      "  nestedName: {{ .Subcharts.childAlias.Subcharts.deepAlias.Chart.Name | quote }}",
+      "  nestedValue: {{ .Subcharts.childAlias.Subcharts.deepAlias.Values.where | quote }}",
+      "  nestedGlobal: {{ .Subcharts.childAlias.Subcharts.deepAlias.Values.global.shared | quote }}",
+      "  nestedTemplateName: {{ .Subcharts.childAlias.Subcharts.deepAlias.Template.Name | quote }}",
+      "  releaseName: {{ .Subcharts.childAlias.Release.Name | quote }}",
+      "  kubeVersion: {{ .Subcharts.childAlias.Capabilities.KubeVersion.Version | quote }}",
+      "  rootSubcharts: {{ keys .Subcharts | sortAlpha | join \",\" | quote }}",
+      "  childSubcharts: {{ keys .Subcharts.childAlias.Subcharts | sortAlpha | join \",\" | quote }}",
+      "  childHasTemplate: {{ hasKey .Subcharts.childAlias \"Template\" | quote }}",
+      "  childTemplateName: {{ .Subcharts.childAlias.Template.Name | quote }}",
+      "  templateName: {{ .Template.Name | quote }}",
+    ].join("\n") + "\n");
+    await writeFile(path.join(childDirectory, "Chart.yaml"), "apiVersion: v2\nname: child\nversion: 1.0.0\ndependencies:\n  - name: deepest\n    alias: deepAlias\n    version: 1.0.0\n    repository: file://charts/deepest\n");
+    await writeFile(path.join(childDirectory, "values.yaml"), "value: child-default\ndeepAlias:\n  where: child-deep-default\n");
+    await writeFile(path.join(childDirectory, "author"), "Ada");
+    await writeFile(path.join(childDirectory, "templates", "context.yaml"), [
+      "apiVersion: v1",
+      "kind: ConfigMap",
+      "metadata:",
+      "  name: child-context",
+      "data:",
+      "  nestedValue: {{ .Subcharts.deepAlias.Values.where | quote }}",
+      "  nestedName: {{ .Subcharts.deepAlias.Chart.Name | quote }}",
+      "  childTemplateName: {{ .Template.Name | quote }}",
+    ].join("\n") + "\n");
+    await writeFile(path.join(childDirectory, "templates", "a.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: child-a\n");
+    await writeFile(path.join(childDirectory, "templates", "z.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: child-z\n");
+    await writeFile(path.join(deepestDirectory, "Chart.yaml"), "apiVersion: v2\nname: deepest\nversion: 1.0.0\n");
+    await writeFile(path.join(deepestDirectory, "values.yaml"), "where: deepest-default\n");
+    await writeFile(path.join(deepestDirectory, "templates", "deepest.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: deepest\ndata:\n  global: {{ .Values.global.shared | quote }}\n");
+    await writeFile(path.join(disabledDirectory, "Chart.yaml"), "apiVersion: v2\nname: disabled\nversion: 1.0.0\n");
+    await writeFile(path.join(disabledDirectory, "templates", "disabled.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: disabled\n");
+
+    const rendered = await renderChart(await loadChart(directory), { name: "demo" });
+    const parent = rendered.get("parent/templates/context.yaml");
+    assert.equal(parent, [
+      "apiVersion: v1",
+      "kind: ConfigMap",
+      "metadata:",
+      "  name: context",
+      "data:",
+      '  childName: "childAlias"',
+      '  childRoot: "false"',
+      '  childValue: "parent-child"',
+      '  childFile: "Ada"',
+      '  nestedName: "deepAlias"',
+      '  nestedValue: "parent-deep"',
+      '  nestedGlobal: "inherited"',
+      '  nestedTemplateName: "parent/charts/childAlias/charts/deepAlias/templates/deepest.yaml"',
+      '  releaseName: "demo"',
+      '  kubeVersion: "v1.37.0"',
+      '  rootSubcharts: "childAlias"',
+      '  childSubcharts: "deepAlias"',
+      '  childHasTemplate: "true"',
+      '  childTemplateName: "parent/charts/childAlias/templates/a.yaml"',
+      '  templateName: "parent/templates/context.yaml"',
+      "",
+    ].join("\n"));
+    assert.equal(rendered.has("parent/charts/disabled/templates/disabled.yaml"), false);
+    assert.equal(rendered.get("parent/charts/childAlias/templates/context.yaml"), [
+      "apiVersion: v1",
+      "kind: ConfigMap",
+      "metadata:",
+      "  name: child-context",
+      "data:",
+      '  nestedValue: "parent-deep"',
+      '  nestedName: "deepAlias"',
+      '  childTemplateName: "parent/charts/childAlias/templates/context.yaml"',
+      "",
+    ].join("\n"));
+    assert.match(rendered.get("parent/charts/childAlias/charts/deepAlias/templates/deepest.yaml") ?? "", /global: "inherited"/u);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("registers only underscore-prefixed templates from Helm library charts", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-library-template-"));
+  try {
+    const libraryDirectory = path.join(directory, "charts", "library");
+    await mkdir(path.join(directory, "templates"), { recursive: true });
+    await mkdir(path.join(libraryDirectory, "templates"), { recursive: true });
+    await writeFile(path.join(directory, "Chart.yaml"), [
+      "apiVersion: v2",
+      "name: parent",
+      "version: 1.0.0",
+      "dependencies:",
+      "  - name: library",
+      "    version: 1.0.0",
+      "    repository: file://charts/library",
+    ].join("\n") + "\n");
+    await writeFile(path.join(directory, "templates", "context.yaml"), [
+      "apiVersion: v1",
+      "kind: ConfigMap",
+      "metadata:",
+      "  name: library-context",
+      "data:",
+      '  message: {{ include "library.message" . | quote }}',
+    ].join("\n") + "\n");
+    await writeFile(path.join(libraryDirectory, "Chart.yaml"), "apiVersion: v2\nname: library\nversion: 1.0.0\ntype: library\n");
+    await writeFile(path.join(libraryDirectory, "templates", "_helpers.tpl"), '{{ define "library.message" }}helper{{ end }}');
+    await writeFile(path.join(libraryDirectory, "templates", "public.tpl"), '{{ define "library.message" }}public{{ end }}');
+
+    const rendered = await renderChart(await loadChart(directory));
+    assert.equal(rendered.get("parent/templates/context.yaml"), [
+      "apiVersion: v1",
+      "kind: ConfigMap",
+      "metadata:",
+      "  name: library-context",
+      "data:",
+      '  message: "helper"',
+      "",
+    ].join("\n"));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -353,7 +525,7 @@ test("imports dependency defaults into parent values below parent and user value
 
     const disabled = await renderChart(chart, { name: "demo", values: { child: { enabled: false } } });
     assert.equal(disabled.has("parent/charts/child/templates/child.yaml"), false);
-    assert.equal(disabled.get("parent/templates/imports.yaml")?.includes('collide: ""'), true);
+    assert.match(disabled.get("parent/templates/imports.yaml") ?? "", /collide: \n/u);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -398,7 +570,7 @@ test("provides Helm Kubernetes API versions and appends explicit versions", asyn
   }
 });
 
-test("serializes Helm capability structs with Go JSON tags and field order", async () => {
+test("serializes Helm capability structs like Go", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-capabilities-json-"));
   try {
     await mkdir(path.join(directory, "templates"), { recursive: true });
@@ -410,8 +582,14 @@ test("serializes Helm capability structs with Go JSON tags and field order", asy
       "  name: caps",
       "data:",
       "  capabilities: {{ .Capabilities | toJson | quote }}",
+      "  capabilitiesYaml: {{ .Capabilities | toYaml | quote }}",
+      "  capabilitiesYamlPretty: {{ .Capabilities | toYamlPretty | quote }}",
       "  kubeVersion: {{ .Capabilities.KubeVersion | toJson | quote }}",
       "  helmVersion: {{ .Capabilities.HelmVersion | toJson | quote }}",
+      "  kubeYaml: {{ .Capabilities.KubeVersion | toYaml | quote }}",
+      "  kubeYamlPretty: {{ .Capabilities.KubeVersion | toYamlPretty | quote }}",
+      "  helmYaml: {{ .Capabilities.HelmVersion | toYaml | quote }}",
+      "  helmYamlPretty: {{ .Capabilities.HelmVersion | toYamlPretty | quote }}",
       "  kubeGitVersion: {{ .Capabilities.KubeVersion.GitVersion | quote }}",
       "  kubeString: {{ .Capabilities.KubeVersion.String | quote }}",
       "  helmVersionValue: {{ .Capabilities.HelmVersion.Version | quote }}",
@@ -427,6 +605,36 @@ test("serializes Helm capability structs with Go JSON tags and field order", asy
     assert.equal(data.kubeGitVersion, "v1.37.0");
     assert.equal(data.kubeString, "v1.37.0");
     assert.equal(data.helmVersionValue, "v4.3.3");
+
+    const capabilitiesYaml = parseYamlDocument(String(data.capabilitiesYaml), "Helm capabilities YAML");
+    const capabilitiesYamlPretty = parseYamlDocument(String(data.capabilitiesYamlPretty), "pretty Helm capabilities YAML");
+    const kubeYaml = parseYamlDocument(String(data.kubeYaml), "Kubernetes version YAML");
+    const kubeYamlPretty = parseYamlDocument(String(data.kubeYamlPretty), "pretty Kubernetes version YAML");
+    const helmYaml = parseYamlDocument(String(data.helmYaml), "Helm version YAML");
+    const helmYamlPretty = parseYamlDocument(String(data.helmYamlPretty), "pretty Helm version YAML");
+    assert.ok(capabilitiesYaml && typeof capabilitiesYaml === "object" && !Array.isArray(capabilitiesYaml));
+    assert.ok(capabilitiesYamlPretty && typeof capabilitiesYamlPretty === "object" && !Array.isArray(capabilitiesYamlPretty));
+    assert.ok(kubeYaml && typeof kubeYaml === "object" && !Array.isArray(kubeYaml));
+    assert.ok(kubeYamlPretty && typeof kubeYamlPretty === "object" && !Array.isArray(kubeYamlPretty));
+    assert.ok(helmYaml && typeof helmYaml === "object" && !Array.isArray(helmYaml));
+    assert.ok(helmYamlPretty && typeof helmYamlPretty === "object" && !Array.isArray(helmYamlPretty));
+    assert.deepEqual(Object.keys(capabilitiesYaml), ["APIVersions", "HelmVersion", "KubeVersion"]);
+    assert.deepEqual(Object.keys(capabilitiesYamlPretty), ["kubeversion", "apiversions", "helmversion"]);
+    const prettyCapabilities = capabilitiesYamlPretty as Record<string, unknown>;
+    assert.deepEqual(Object.keys(prettyCapabilities.kubeversion as Record<string, unknown>), ["version", "major", "minor"]);
+    assert.deepEqual(Object.keys(prettyCapabilities.helmversion as Record<string, unknown>), ["version", "gitcommit", "gittreestate", "goversion", "kubeclientversion"]);
+    assert.deepEqual(Object.keys(kubeYaml), ["Major", "Minor", "Version"]);
+    assert.deepEqual(Object.keys(kubeYamlPretty), ["version", "major", "minor"]);
+    assert.deepEqual(Object.keys(helmYaml), ["git_commit", "git_tree_state", "go_version", "kube_client_version", "version"]);
+    assert.deepEqual(Object.keys(helmYamlPretty), ["version", "gitcommit", "gittreestate", "goversion", "kubeclientversion"]);
+    assert.deepEqual(kubeYamlPretty, { version: "v1.37.0", major: "1", minor: "37" });
+    assert.deepEqual(helmYamlPretty, {
+      version: "v4.3.3",
+      gitcommit: "cd79a8946f4c14b5c153fe988f14d0b2fe32f11c",
+      gittreestate: "clean",
+      goversion: "go1.27.4",
+      kubeclientversion: "v1.37",
+    });
 
     const capabilities = JSON.parse(String(data.capabilities)) as Record<string, unknown>;
     assert.deepEqual(Object.keys(capabilities), ["KubeVersion", "APIVersions", "HelmVersion"]);

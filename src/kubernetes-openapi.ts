@@ -1,6 +1,8 @@
+import { isRecord } from "./record.js";
 import { HttpMethod, RequestContext } from "@kubernetes/client-node";
 import { Ajv, type AnySchema, type ValidateFunction } from "ajv";
 import { request as undiciRequest } from "undici";
+import { kubernetesValidationValue } from "./kubernetes-json.js";
 import { createHelmKubeConfig, getHelmKubeGroups, getHelmKubeRequestRateLimiter, type HelmReleaseStorageOptions } from "./release-storage.js";
 
 export interface KubernetesOpenApiV2Document extends Readonly<Record<string, unknown>> {
@@ -21,11 +23,12 @@ export async function fetchKubernetesOpenApiV2(options: HelmReleaseStorageOption
   const groups = getHelmKubeGroups(options);
   if (groups.length > 0) headers["Impersonate-Group"] = groups;
   const dispatcher = requestContext.getDispatcher();
-  await getHelmKubeRequestRateLimiter(options).wait();
+  await getHelmKubeRequestRateLimiter(options).wait(options.signal);
   const response = await undiciRequest(requestContext.getUrl(), {
     method: requestContext.getHttpMethod(),
     headers,
     ...(dispatcher === undefined ? {} : { dispatcher }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
   const body = await response.body.text();
   if (response.statusCode < 200 || response.statusCode > 299) {
@@ -79,7 +82,7 @@ export function validateKubernetesResources(
       validators.set(definitionName, validator);
     }
 
-    if (!validator(resource)) {
+    if (!validator(kubernetesValidationValue(resource))) {
       const messages = (validator.errors ?? []).map((error) => {
         const location = error.instancePath === "" ? "/" : error.instancePath;
         return `${location} ${error.message ?? "is invalid"}`;
@@ -111,12 +114,19 @@ function normalizeDefinitions(definitions: Readonly<Record<string, unknown>>): R
       return;
     }
     if (!isRecord(value)) return;
-    if (value["x-kubernetes-int-or-string"] === true) {
+    if (value["x-kubernetes-int-or-string"] === true || value.format === "int-or-string") {
       delete value.type;
+      delete value.format;
       if (!Array.isArray(value.anyOf)) value.anyOf = [{ type: "integer" }, { type: "string" }];
     }
     for (const child of Object.values(value)) normalize(child);
   };
+  for (const [name, definition] of Object.entries(normalized)) {
+    if (name.endsWith(".resource.Quantity") && isRecord(definition)) {
+      delete definition.type;
+      definition.anyOf = [{ type: "string" }, { type: "number" }];
+    }
+  }
   normalize(normalized);
   return normalized;
 }
@@ -125,9 +135,6 @@ function escapeJsonPointer(value: string): string {
   return value.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

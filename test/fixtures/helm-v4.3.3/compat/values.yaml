@@ -1,0 +1,5 @@
+enabled: yes
+message: "on"
+ports:
+  - 8080
+  - 9090

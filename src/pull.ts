@@ -1,3 +1,4 @@
+import { satisfiesHelmVersion, validHelmConstraint } from "./helm-constraints.js";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -61,7 +62,7 @@ export async function pullChart(chartReference: string, options: PullChartOption
   const contentCacheMode = options.contentCacheMode ?? "read";
   const repository = makeRequestRepository(options.repositoryUrl ?? "", options);
   let selected: SelectedChart;
-  const ociArtifact = chartReference.startsWith("oci://")
+  let ociArtifact = chartReference.startsWith("oci://")
     ? await downloadOciChart(chartReference, ociRegistryOptions(options))
     : undefined;
   if (ociArtifact) {
@@ -70,6 +71,9 @@ export async function pullChart(chartReference: string, options: PullChartOption
     selected = await resolveFromRepository(chartReference, repository.url, repository, options);
   } else {
     selected = await resolveChartReference(chartReference, options);
+  }
+  if (!ociArtifact && selected.url.startsWith("oci://")) {
+    ociArtifact = await downloadOciChart(selected.url, ociRegistryOptions(options));
   }
 
   const contentCacheRoot = options.contentCache ?? getHelmEnvironment().HELM_CONTENT_CACHE ?? path.join(os.homedir(), ".cache", "helm", "content");
@@ -148,7 +152,27 @@ function formatVerificationResult(result: ChartVerificationResult): string {
 
 async function resolveChartReference(chartReference: string, options: PullChartOptions): Promise<SelectedChart> {
   if (chartReference.startsWith("oci://")) throw new Error("invalid OCI chart reference");
-  if (isChartUrl(chartReference)) return { url: chartReference };
+  if (isChartUrl(chartReference)) {
+    const repositories = await readChartRepositories({ ...(options.repositoryConfig === undefined ? {} : { repositoryConfig: options.repositoryConfig }) });
+    const cacheDirectory = path.resolve(options.repositoryCache ?? defaultRepositoryCachePath());
+    for (const repository of repositories) {
+      const indexPath = path.join(cacheDirectory, `${repository.name}-index.yaml`);
+      let index: Awaited<ReturnType<typeof loadRepositoryIndexFile>>;
+      try {
+        index = await loadRepositoryIndexFile(await readFile(indexPath, "utf8"), indexPath);
+      } catch (error) {
+        throw new Error(`no cached repo found. (try 'helm repo update'): ${errorMessage(error)}`, { cause: error });
+      }
+      for (const versions of Object.values(index.entries)) {
+        if (versions.some((entry) => Array.isArray(entry.urls) && entry.urls.some((url) => {
+          if (typeof url !== "string") return false;
+          try { return resolveChartUrl(repository.url, url) === new URL(chartReference).toString(); }
+          catch { return false; }
+        }))) return { url: chartReference, repository };
+      }
+    }
+    return { url: chartReference };
+  }
   if (path.isAbsolute(chartReference) || chartReference.startsWith(".")) {
     throw new Error(`non-absolute URLs should be in form of repo_name/path_to_chart, got: ${chartReference}`);
   }
@@ -214,7 +238,7 @@ function chooseChartFromIndex(
   index: Awaited<ReturnType<typeof loadRepositoryIndexFile>>,
   options: PullChartOptions,
 ): SelectedChart {
-  const versions = index.entries[chartName];
+  const versions = Object.hasOwn(index.entries, chartName) ? index.entries[chartName] : undefined;
   if (!versions || versions.length === 0) throw new Error(`chart ${chartName} not found in repo ${repositoryUrl}`);
   const sorted = versions.filter((entry) => typeof entry.version === "string" && parseHelmVersion(entry.version) !== undefined && Array.isArray(entry.urls))
     .slice()
@@ -224,15 +248,15 @@ function chooseChartFromIndex(
     : options.devel
       ? ">0.0.0-0"
       : "";
-  if (constraint !== "" && semver.validRange(constraint) === null) throw new Error(`an invalid version/constraint format: ${constraint}`);
-  const exact = options.version !== undefined ? parseHelmVersion(options.version) : undefined;
+  if (constraint !== "" && !validHelmConstraint(constraint)) throw new Error(`an invalid version/constraint format: ${constraint}`);
+  const exact = options.version;
   const match = (exact ? sorted.find((entry) => {
     const entryVersion = parseHelmVersion(String(entry.version));
-    return entryVersion !== undefined && semver.eq(entryVersion, exact);
+    return entryVersion !== undefined && String(entry.version) === exact;
   }) : undefined) ??
     sorted.find((entry) => {
       const entryVersion = parseHelmVersion(String(entry.version));
-      return entryVersion !== undefined && (constraint === "" || semver.satisfies(entryVersion, constraint, { includePrerelease: constraint.includes("-") }));
+      return entryVersion !== undefined && satisfiesHelmVersion(entryVersion, constraint || "*");
     });
   if (!match) throw new Error(`chart ${JSON.stringify(chartName)} matching ${constraint} not found in ${repository.name || repositoryUrl} index. (try 'helm repo update')`);
   const rawUrls = match.urls;
@@ -313,7 +337,9 @@ function verifyDigest(archive: Buffer, expected?: string): void {
 
 function archiveFilename(url: string): string {
   try {
-    const filename = path.posix.basename(new URL(url).pathname);
+    const encodedFilename = path.posix.basename(new URL(url).pathname);
+    let filename: string;
+    try { filename = decodeURIComponent(encodedFilename); } catch { filename = encodedFilename; }
     return filename === "" || filename === "." || filename === "/" ? "chart.tgz" : filename;
   } catch {
     return path.basename(url) || "chart.tgz";

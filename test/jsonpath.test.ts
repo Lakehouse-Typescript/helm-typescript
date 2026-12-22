@@ -53,6 +53,14 @@ test("matches Kubernetes JSONPath string wildcards, recursion, and bracket selec
   assert.equal(renderJsonPathTemplate("{.items[:]}", values), "one two");
 });
 
+test("rejects adjacent recursive descent operators like Kubernetes JSONPath", () => {
+  assert.throws(
+    () => renderJsonPathTemplate("{....name}", { items: [{ name: "one" }] }),
+    /error parsing jsonpath \{\.\.\.\.name\}: invalid multiple recursive descent/u,
+  );
+  assert.equal(renderJsonPathTemplate("{.. .name}", { items: [{ name: "one" }] }), "one");
+});
+
 test("decodes quoted JSONPath literals with Kubernetes Go escape rules", () => {
   const cases: readonly (readonly [string, string])[] = [
     [String.raw`{"\a"}`, "\u0007"],
@@ -92,6 +100,22 @@ test("compares JSONPath string literals by their Go-compatible UTF-8 bytes", () 
   assert.equal(renderJsonPathTemplate(String.raw`{.items[?(@.value=="\xC3\xA9")].value}`, values), "é");
 });
 
+test("sorts JSONPath object keys by Go-compatible UTF-8 byte order", () => {
+  const bmpKey = "\uE000";
+  const supplementaryKey = "\u{10000}";
+  const value = {
+    outer: {
+      [supplementaryKey]: { [supplementaryKey]: "supplementary", [bmpKey]: "bmp" },
+      [bmpKey]: { [supplementaryKey]: "supplementary", [bmpKey]: "bmp" },
+    },
+  };
+
+  assert.equal(
+    renderJsonPathTemplate("{.outer}", value),
+    `{"${bmpKey}":{"${bmpKey}":"bmp","${supplementaryKey}":"supplementary"},"${supplementaryKey}":{"${bmpKey}":"bmp","${supplementaryKey}":"supplementary"}}`,
+  );
+});
+
 test("resolves bracketed JSONPath fields as nested paths with escaped dots", () => {
   const values = {
     items: [
@@ -117,7 +141,9 @@ test("show values accepts JSONPath before and after the chart path", async () =>
   const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-jsonpath-"));
   try {
     await writeFile(path.join(directory, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.2.3\n");
-    await writeFile(path.join(directory, "values.yaml"), "nestedKey:\n  simpleKey: simpleValue\nitems:\n  - name: one\n  - name: two\n");
+    const bmpKey = "\uE000";
+    const supplementaryKey = "\u{10000}";
+    await writeFile(path.join(directory, "values.yaml"), `nestedKey:\n  simpleKey: simpleValue\nitems:\n  - name: one\n  - name: two\nunicodeMap:\n  "${supplementaryKey}": supplementary\n  "${bmpKey}": bmp\n`);
 
     const afterPath = spawnSync(process.execPath, [cliPath, "show", "values", directory, "--jsonpath={.items[*].name}"], { encoding: "utf8" });
     assert.equal(afterPath.status, 0);
@@ -128,6 +154,11 @@ test("show values accepts JSONPath before and after the chart path", async () =>
     assert.equal(beforePath.status, 0);
     assert.equal(beforePath.stdout, "simpleValue");
     assert.equal(beforePath.stderr, "");
+
+    const unicodeMap = spawnSync(process.execPath, [cliPath, "show", "values", directory, "--jsonpath={.unicodeMap}"], { encoding: "utf8" });
+    assert.equal(unicodeMap.status, 0);
+    assert.equal(unicodeMap.stdout, `{"${bmpKey}":"bmp","${supplementaryKey}":"supplementary"}`);
+    assert.equal(unicodeMap.stderr, "");
 
     const invalidUtf8 = spawnSync(
       process.execPath,
@@ -167,6 +198,15 @@ test("show values reports JSONPath parse errors and restricts the flag to values
     const invalid = spawnSync(process.execPath, [cliPath, "show", "values", directory, "--jsonpath={"], { encoding: "utf8" });
     assert.equal(invalid.status, 1);
     assert.match(invalid.stderr, /^Error: error parsing jsonpath /u);
+
+    const repeatedRecursive = spawnSync(
+      process.execPath,
+      [cliPath, "show", "values", directory, "--jsonpath={....key}"],
+      { encoding: "utf8" },
+    );
+    assert.equal(repeatedRecursive.status, 1);
+    assert.equal(repeatedRecursive.stdout, "");
+    assert.equal(repeatedRecursive.stderr, "Error: error parsing jsonpath {....key}: invalid multiple recursive descent\n");
 
     const wrongCommand = spawnSync(process.execPath, [cliPath, "show", "chart", directory, "--jsonpath={.key}"], { encoding: "utf8" });
     assert.equal(wrongCommand.status, 1);

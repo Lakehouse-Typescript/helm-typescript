@@ -1,3 +1,5 @@
+import { isRecord } from "./record.js";
+import { satisfiesHelmVersion, validHelmConstraint } from "./helm-constraints.js";
 import { createHash } from "node:crypto";
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -99,7 +101,7 @@ export async function updateChartDependencies(
       const dependencyChart = await loadChart(dependencyPath);
       const normalizedVersion = parseHelmVersion(dependencyChart.metadata.version);
       const constraint = validConstraint(dependency);
-      if (normalizedVersion === undefined || !semver.satisfies(normalizedVersion, constraint)) {
+      if (normalizedVersion === undefined || !satisfiesHelmVersion(normalizedVersion, constraint)) {
         throw new Error(`can't get a valid version for dependency ${dependency.name}`);
       }
       lockedDependencies.push({ name: dependency.name, repository, version: dependencyChart.metadata.version });
@@ -125,7 +127,8 @@ export async function updateChartDependencies(
     if (match.digest !== undefined) resolvedDigests.set(key, match.digest);
   }
 
-  const digest = hashDependencies(declaredDependencies, lockedDependencies);
+  const resolvedRequests = await resolveHashRepositories(declaredDependencies, options);
+  const digest = hashDependencies(resolvedRequests, lockedDependencies);
   await materializeDependencies(chart.path, lockedDependencies, options, resolvedUrls, resolvedDigests);
   const lockName = chart.metadata.apiVersion === "v1" ? "requirements.lock" : "Chart.lock";
   const previousLock = chart.raw.get(lockName);
@@ -151,7 +154,7 @@ export async function buildChartDependencies(
   }
 
   const lock = parseChartLock(lockSource.toString("utf8"), lockName);
-  const declaredDependencies = chart.metadata.dependencies ?? [];
+  const declaredDependencies = await resolveHashRepositories(chart.metadata.dependencies ?? [], options);
   const hash = hashDependencies(declaredDependencies, lock.dependencies);
   const legacyHashMatches = chart.metadata.apiVersion === "v1" && hashLegacyRequirements(declaredDependencies) === lock.digest;
   if (hash !== lock.digest && !legacyHashMatches) {
@@ -168,12 +171,21 @@ export async function buildChartDependencies(
   for (const dependency of lock.dependencies) {
     if (dependency.repository === "" || dependency.repository.startsWith("file://") || dependency.repository.startsWith("oci://")) continue;
     const resolvedRepository = await resolveRepository(dependency.repository, options);
-    const match = await selectRepositoryVersion(dependency.name, resolvedRepository.url, semver.validRange(dependency.version) ?? dependency.version, resolvedRepository, options, dependency.version);
+    const match = await selectRepositoryVersion(dependency.name, resolvedRepository.url, dependency.version, resolvedRepository, options, dependency.version);
     const key = dependencyKey(dependency.name, resolvedRepository.url, dependency.version);
     resolvedUrls.set(key, match.url);
     if (match.digest !== undefined) resolvedDigests.set(key, match.digest);
   }
   await materializeDependencies(chart.path, lock.dependencies, options, resolvedUrls, resolvedDigests);
+}
+
+async function resolveHashRepositories(dependencies: readonly ChartDependency[], options: DependencyOperationOptions): Promise<ChartDependency[]> {
+  return Promise.all(dependencies.map(async (dependency) => {
+    const repository = dependency.repository ?? "";
+    if (!repository.startsWith("@") && !repository.startsWith("alias:")) return dependency;
+    const resolved = await resolveRepository(repository, options);
+    return { ...dependency, repository: resolved.url };
+  }));
 }
 
 async function validateDependencyRegistryTlsOptions(
@@ -287,7 +299,7 @@ async function materializeDependencies(
         const sourceChart = await loadChart(dependencyPath);
         const normalizedVersion = parseHelmVersion(sourceChart.metadata.version);
         const constraint = validConstraint(dependency);
-        if (normalizedVersion === undefined || !semver.satisfies(normalizedVersion, constraint)) {
+        if (normalizedVersion === undefined || !satisfiesHelmVersion(normalizedVersion, constraint)) {
           throw new Error(`dependency ${dependency.name} at version ${sourceChart.metadata.version} does not satisfy the constraint ${dependency.version}`);
         }
         await packageChart(dependencyPath, {
@@ -324,8 +336,14 @@ async function materializeDependencies(
         chartUrl = resolvedUrls.get(key) ?? selected?.url ?? "";
         if (chartUrl === "") throw new Error(`could not resolve chart URL for dependency ${dependency.name}`);
         const chartDigest = resolvedDigests.get(key) ?? selected?.digest;
-        downloadedArchive = await downloadChartArchive(chartUrl, chartRepository, options, chartDigest);
-        archiveName = archiveFilename(chartUrl);
+        if (chartUrl.startsWith("oci://")) {
+          const artifact = await downloadOciChart(chartUrl, { ...ociDependencyOptions(options), version: dependency.version });
+          downloadedArchive = artifact.archive;
+          archiveName = artifact.archiveName;
+        } else {
+          downloadedArchive = await downloadChartArchive(chartUrl, chartRepository, options, chartDigest);
+          archiveName = archiveFilename(chartUrl);
+        }
       }
       if (path.basename(archiveName) !== archiveName || archiveName === "." || archiveName === "..") {
         throw new Error(`invalid chart archive name ${JSON.stringify(archiveName)}`);
@@ -390,7 +408,7 @@ async function validateInstalledDependency(chartPath: string, dependency: Locked
   const normalizedVersion = parseHelmVersion(installed.metadata.version);
   const constraint = validConstraint(dependency);
   if (normalizedVersion === undefined) throw new Error(`invalid version ${dependency.version} for dependency ${dependency.name}`);
-  if (!semver.satisfies(normalizedVersion, constraint)) {
+  if (!satisfiesHelmVersion(normalizedVersion, constraint)) {
     throw new Error(`dependency ${dependency.name} at version ${installed.metadata.version} does not satisfy the constraint ${dependency.version}`);
   }
 }
@@ -465,7 +483,7 @@ async function selectRepositoryVersion(
   exactVersion?: string,
 ): Promise<SelectedRepositoryChart> {
   const index = await loadRepositoryIndex(repository, options);
-  const entries = isRecord(index) && isRecord(index.entries) ? index.entries[chartName] : undefined;
+  const entries = isRecord(index) && isRecord(index.entries) && Object.hasOwn(index.entries, chartName) ? index.entries[chartName] : undefined;
   if (!Array.isArray(entries)) throw new Error(`${chartName} chart not found in repo ${repositoryUrl}`);
 
   const candidates = entries.flatMap((entry): Array<{ readonly version: string; readonly normalizedVersion: string; readonly url: string; readonly digest?: string }> => {
@@ -481,9 +499,8 @@ async function selectRepositoryVersion(
     }];
   });
   candidates.sort((left, right) => semver.rcompare(left.normalizedVersion, right.normalizedVersion));
-  const match = candidates.find((candidate) => exactVersion === undefined
-    ? semver.satisfies(candidate.normalizedVersion, versionConstraint)
-    : semver.eq(candidate.normalizedVersion, parseHelmVersion(exactVersion) ?? exactVersion));
+  const match = (exactVersion === undefined ? undefined : candidates.find((candidate) => candidate.version === exactVersion)) ??
+    candidates.find((candidate) => satisfiesHelmVersion(candidate.normalizedVersion, versionConstraint));
   if (!match) {
     throw new Error(exactVersion === undefined
       ? `can't get a valid version for dependency ${chartName}`
@@ -546,7 +563,9 @@ function resolveChartUrl(repositoryUrl: string, chartUrl: string): string {
 
 function archiveFilename(url: string): string {
   try {
-    const filename = path.posix.basename(new URL(url).pathname);
+    const encodedFilename = path.posix.basename(new URL(url).pathname);
+    let filename: string;
+    try { filename = decodeURIComponent(encodedFilename); } catch { filename = encodedFilename; }
     return filename === "" || filename === "." || filename === "/" ? "chart.tgz" : filename;
   } catch {
     return "chart.tgz";
@@ -562,8 +581,8 @@ function removeTrailingSlashes(value: string): string {
 }
 
 function validConstraint(dependency: Pick<ChartDependency, "name" | "version"> | LockedDependency): string {
-  const constraint = semver.validRange(dependency.version);
-  if (constraint === null) throw new Error(`dependency ${dependency.name} has an invalid version/constraint format`);
+  const constraint = dependency.version;
+  if (!validHelmConstraint(constraint)) throw new Error(`dependency ${dependency.name} has an invalid version/constraint format`);
   return constraint;
 }
 
@@ -675,8 +694,4 @@ function errorMessage(error: unknown): string {
 
 function isMissingFile(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

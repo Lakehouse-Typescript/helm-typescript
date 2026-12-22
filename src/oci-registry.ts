@@ -1,8 +1,9 @@
+import { isRecord } from "./record.js";
+import { satisfiesHelmVersion, validHelmConstraint } from "./helm-constraints.js";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { request as httpRequest, STATUS_CODES, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
-import { request as httpsRequest } from "node:https";
+import { STATUS_CODES, type IncomingHttpHeaders } from "node:http";
 import { access, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import os from "node:os";
@@ -13,7 +14,7 @@ import { loadChart, type ChartMetadata } from "./chart.js";
 import { sanitizeGoUnicode17 } from "./go-unicode.js";
 import { compareUtf8 } from "./string-order.js";
 import { helmConfigHome } from "./helm-paths.js";
-import { readBoundedResponseBody } from "./response-body.js";
+import { requestBounded } from "./http-request.js";
 
 const HELM_CONFIG_BASENAME = "registry/config.json";
 const MAX_REGISTRY_RESPONSE_BYTES = 10 * 1024 * 1024;
@@ -334,7 +335,8 @@ class OciRegistryClient {
     this.registry = reference.registry;
     this.repository = reference.repository;
     this.protocol = options.plainHttp ? "http:" : "https:";
-    this.origin = `${this.protocol}//${this.registry}`;
+    const registryHost = this.registry === "docker.io" ? "registry-1.docker.io" : this.registry;
+    this.origin = `${this.protocol}//${registryHost}`;
     this.timeoutMs = options.timeoutMs ?? 120_000;
     this.maxLayerBytes = MAX_CHART_BYTES;
     this.tlsOptions = tlsOptions;
@@ -698,34 +700,20 @@ class OciRegistryClient {
     const parsedUrl = new URL(url);
     if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") throw new Error(`unsupported registry URL scheme ${JSON.stringify(parsedUrl.protocol)}`);
     const tls = parsedUrl.protocol === "https:" ? this.tlsOptions : {};
-    const response = await new Promise<RegistryResponse>((resolve, reject) => {
-      const request = (parsedUrl.protocol === "https:" ? httpsRequest : httpRequest)(parsedUrl, { method, headers, ...tls }, (incoming) => {
-        const responseHasBody = method !== "HEAD" && incoming.statusCode !== 204 && incoming.statusCode !== 205 && incoming.statusCode !== 304;
-        const declaredSize = Number(incoming.headers["content-length"]);
-        void readBoundedResponseBody(incoming, {
-          maxBytes,
-          ...(responseHasBody && Number.isSafeInteger(declaredSize) ? { declaredSize } : {}),
-          temporaryDirectoryPrefix: "helm-oci-response-",
-          createLimitError: () => new Error(`response body exceeds the maximum size of ${maxBytes} bytes`),
-          onLimitExceeded: () => {
-            incoming.destroy();
-            request.destroy();
-          },
-        }).then((body) => resolve({
-          statusCode: incoming.statusCode ?? 0,
-          statusMessage: incoming.statusMessage ?? "",
-          headers: incoming.headers,
-          body,
-          requestUrl: parsedUrl.toString(),
-        }), reject);
+    const signal = this.timeoutMs > 0 ? AbortSignal.timeout(Math.min(this.timeoutMs, 2_147_483_647)) : undefined;
+    let result: Awaited<ReturnType<typeof requestBounded>>;
+    try {
+      result = await requestBounded(parsedUrl.toString(), {
+        method, headers, maxBytes, temporaryDirectoryPrefix: "helm-oci-response-",
+        ...(parsedUrl.protocol === "https:" ? { tls } : {}),
+        ...(body === undefined ? {} : { body }),
+        ...(signal === undefined ? {} : { signal }),
       });
-      request.setTimeout(this.timeoutMs, () => {
-        request.destroy();
-        reject(new Error(`request timed out after ${this.timeoutMs}ms`));
-      });
-      request.on("error", reject);
-      request.end(body);
-    });
+    } catch (error) {
+      if (signal?.aborted) throw new Error(`request timed out after ${this.timeoutMs}ms`, { cause: error });
+      throw error;
+    }
+    const response: RegistryResponse = { ...result, requestUrl: parsedUrl.toString() };
     const location = response.headers.location;
     if (REDIRECT_STATUSES.has(response.statusCode) && typeof location === "string") {
       const redirected = new URL(location, parsedUrl);
@@ -908,8 +896,8 @@ function selectVersionTag(tags: readonly string[], version: string): { readonly 
     if (exact) return { reference: normalizeVersionTag(exact.version), archiveReference: exact.version };
   }
   const constraint = version === "" ? "*" : version;
-  if (semver.validRange(constraint) === null) throw new Error(`Invalid Semantic Version: ${version}`);
-  const match = versionTags.find((candidate) => semver.satisfies(candidate.version, constraint, { includePrerelease: constraint.includes("-") }));
+  if (!validHelmConstraint(constraint)) throw new Error(`Invalid Semantic Version: ${version}`);
+  const match = versionTags.find((candidate) => satisfiesHelmVersion(candidate.version, constraint));
   if (!match) throw new Error(`could not locate a version matching provided version string ${version}`);
   return { reference: normalizeVersionTag(match.version), archiveReference: match.version };
 }
@@ -1135,9 +1123,6 @@ function parseJsonResponse(bytes: Buffer, description: string): Record<string, u
   return value;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function contentDigest(data: Buffer, algorithm: string): string {
   let digest: string;

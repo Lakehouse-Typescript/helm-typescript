@@ -1,3 +1,4 @@
+import { isRecord } from "./record.js";
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { statSync } from "node:fs";
@@ -112,6 +113,7 @@ export async function verifyChartBytes(
   if (!validSignature) throw new Error("signature block not found");
   const signer = keys.find((key) => key.getKeyIDs().some((keyId) => keyId.toHex() === validSignature.keyID.toHex()));
   if (!signer) throw new Error("signature signer was not found in the keyring");
+  await signer.getSigningKey(validSignature.keyID, new Date());
 
   const separator = "\n...\n";
   const signedText = message.getText();
@@ -274,9 +276,6 @@ function readUInt32(data: Uint8Array, offset: number): number {
     (data[offset + 3] ?? 0);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

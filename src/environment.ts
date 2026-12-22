@@ -1,3 +1,4 @@
+import { isRecord } from "./record.js";
 import path from "node:path";
 import os from "node:os";
 import { readFileSync } from "node:fs";
@@ -109,9 +110,6 @@ function namespaceFromKubeConfig(options: HelmEnvironmentOptions): string {
   return namespace || "default";
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined) return fallback;

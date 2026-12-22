@@ -86,7 +86,7 @@ function tokenizeTemplate(source: string): TemplateToken[] {
     let text = source.slice(cursor, open);
     if (trimNext) text = text.replace(/^\s+/u, "");
     const trimLeft = source[open + 2] === "-" && /\s/u.test(source[open + 3] ?? "");
-    if (trimLeft) text = text.replace(/\s+$/u, "");
+    if (trimLeft) text = text.trimEnd();
     if (text !== "") tokens.push({ kind: "text", value: text, offset: cursor });
 
     const contentStart = open + (trimLeft ? 3 : 2);
@@ -146,15 +146,15 @@ function parseNodes(tokens: TemplateToken[], start: number, rangeDepth: number, 
       continue;
     }
 
-    if (/^end(?:\s|$)/u.test(token.value)) {
+    if (hasTemplateKeyword(token.value, "end")) {
       const unexpected = token.value.slice(3).trim().split(/\s+/u)[0];
       if (unexpected) throw new TemplateSyntaxError(`unexpected ${JSON.stringify(unexpected)} in end`, token.offset);
       return { nodes, index, stop: token.value };
     }
-    if (token.value === "else" || token.value.startsWith("else ")) {
+    if (hasTemplateKeyword(token.value, "else")) {
       if (topLevel && token.value !== "else") {
-        const branch = token.value.slice(5).trimStart();
-        const first = branch.split(/\s+/u)[0];
+        const branch = token.value.slice(4).trimStart();
+        const first = /^(?:if|with)(?![\p{L}\p{N}_])/u.exec(branch)?.[0] ?? branch.split(/\s+/u)[0];
         if (first !== "if" && first !== "with") throw new TemplateSyntaxError(`unexpected ${JSON.stringify(first)} in else`, token.offset);
       }
       return { nodes, index, stop: token.value };
@@ -162,39 +162,39 @@ function parseNodes(tokens: TemplateToken[], start: number, rangeDepth: number, 
 
     const action = token.value;
     try {
-    if (action === "if" || action.startsWith("if ")) {
+    if (hasTemplateKeyword(action, "if")) {
       const remainder = action.slice(2);
       const header = remainder.trimStart();
       const parsed = parseBlock("if", header, tokens, index + 1, rangeDepth, token.offset + 2 + remainder.length - header.length);
       nodes.push(withLocation(parsed.node, token));
       index = parsed.index;
-    } else if (action === "with" || action.startsWith("with ")) {
+    } else if (hasTemplateKeyword(action, "with")) {
       const remainder = action.slice(4);
       const header = remainder.trimStart();
       const parsed = parseBlock("with", header, tokens, index + 1, rangeDepth, token.offset + 4 + remainder.length - header.length);
       nodes.push(withLocation(parsed.node, token));
       index = parsed.index;
-    } else if (action === "range" || action.startsWith("range ")) {
+    } else if (hasTemplateKeyword(action, "range")) {
       const remainder = action.slice(5);
       const header = remainder.trimStart();
       const parsed = parseBlock("range", header, tokens, index + 1, rangeDepth, token.offset + 5 + remainder.length - header.length);
       nodes.push(withLocation(parsed.node, token));
       index = parsed.index;
-    } else if (action === "define" || action.startsWith("define ")) {
+    } else if (hasTemplateKeyword(action, "define")) {
       if (!topLevel) throw new Error("unexpected <define> in command");
       const name = parseTemplateName(action.slice(7));
       const parsed = parseNodes(tokens, index + 1, 0, false);
       if (parsed.stop !== "end") throw new Error(`template definition ${JSON.stringify(name)} is missing {{ end }}`);
       nodes.push(withLocation({ kind: "define", name, body: parsed.nodes }, token));
       index = parsed.index + 1;
-    } else if (action === "block" || action.startsWith("block ")) {
+    } else if (hasTemplateKeyword(action, "block")) {
       const { name, expression } = parseNamedExpression(action.slice(6), token.offset + 6);
       if (!expression) throw new Error("missing value for block clause");
       const parsed = parseNodes(tokens, index + 1, 0, false);
       if (parsed.stop !== "end") throw new Error(`template block ${JSON.stringify(name)} is missing {{ end }}`);
       nodes.push(withLocation({ kind: "block", name, expression, body: parsed.nodes }, token));
       index = parsed.index + 1;
-    } else if (action === "template" || action.startsWith("template ")) {
+    } else if (hasTemplateKeyword(action, "template")) {
       const { name, expression } = parseNamedExpression(action.slice(9), token.offset + 9);
       nodes.push(withLocation(expression ? { kind: "template", name, expression } : { kind: "template", name }, token));
       index += 1;
@@ -224,6 +224,10 @@ function parseNodes(tokens: TemplateToken[], start: number, rangeDepth: number, 
   }
 
   return { nodes, index };
+}
+
+function hasTemplateKeyword(source: string, keyword: string): boolean {
+  return source.startsWith(keyword) && !/[\p{L}\p{N}_]/u.test(source[keyword.length] ?? "");
 }
 
 function withLocation<T extends TemplateNode>(node: T, token: TemplateToken): T {
@@ -360,12 +364,12 @@ function parseBlock(kind: "if" | "with" | "range", header: string, tokens: Templ
 
   if (bodyResult.stop === "end") {
     index = bodyResult.index + 1;
-  } else if (bodyResult.stop === "else" || (bodyResult.stop?.startsWith("else ") ?? false)) {
+  } else if (bodyResult.stop !== undefined && hasTemplateKeyword(bodyResult.stop, "else")) {
     const stopAction = bodyResult.stop ?? "else";
     const stopToken = tokens[bodyResult.index];
-    if (stopAction.startsWith("else ")) {
-      const branch = stopAction.slice(5).trimStart();
-      const match = /^(if|with)(?:\s+([\s\S]*))?$/u.exec(branch);
+    if (stopAction !== "else") {
+      const branch = stopAction.slice(4).trimStart();
+      const match = /^(if|with)(?![\p{L}\p{N}_])([\s\S]*)$/u.exec(branch);
       if (!match) {
         const unexpected = branch.split(/\s+/u)[0];
         throw new TemplateSyntaxError(`unexpected ${JSON.stringify(unexpected)} in else`, stopToken?.offset ?? 0);
@@ -373,8 +377,8 @@ function parseBlock(kind: "if" | "with" | "range", header: string, tokens: Templ
       const branchKind = match[1];
       if (branchKind === "if" && kind !== "if") throw new TemplateSyntaxError("unexpected <if> in input", stopToken?.offset ?? 0);
       if (branchKind === "with" && kind !== "with") throw new TemplateSyntaxError("unexpected <with> in input", stopToken?.offset ?? 0);
-      const nestedHeader = match[2] ?? "";
-      const headerOffset = stopAction.indexOf(nestedHeader, 5);
+      const nestedHeader = (match[2] ?? "").trimStart();
+      const headerOffset = stopAction.indexOf(nestedHeader, 4);
       if (branchKind === "if") {
         const nested = parseBlock("if", nestedHeader, tokens, bodyResult.index + 1, rangeDepth, (stopToken?.offset ?? 0) + (headerOffset < 0 ? 8 : headerOffset));
         otherwise = [stopToken ? withLocation(nested.node, stopToken) : nested.node];

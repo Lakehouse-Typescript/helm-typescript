@@ -1,0 +1,22 @@
+---
+# Source: compat/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: demo-compat
+  namespace: demo
+data:
+  enabled: "true"
+  message: "on"
+  missing: ""
+  compatible: "true"
+  ports: "[8080,9090]"
+---
+# Source: compat/templates/hook.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: demo-compat-hook
+  annotations:
+    helm.sh/hook: pre-install
+

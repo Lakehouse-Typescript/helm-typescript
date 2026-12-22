@@ -1,6 +1,10 @@
 import { Ajv, type AnySchema } from "ajv";
+import { Ajv2019 } from "ajv/dist/2019.js";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
+import { RE2JS } from "re2js";
 import type { HelmChart } from "./chart.js";
+import { enabledChartDependencies } from "./render.js";
 import type { Values } from "./yaml.js";
 
 export type SingleSchemaValidation =
@@ -12,6 +16,10 @@ export interface SchemaValidationOptions {
 }
 
 const warnedUrnReferences = new Set<string>();
+const compileRe2 = Object.assign((pattern: string, _flags: string) => {
+  const expression = RE2JS.compile(pattern);
+  return { test: (value: string) => expression.test(value), toString: () => pattern };
+}, { code: "compileRe2" });
 
 export function validateSingleSchema(
   schemaBuffer: Buffer,
@@ -41,9 +49,11 @@ export function validateSingleSchema(
   }
 
   try {
-    const ajv = new Ajv({ allErrors: true, strict: false });
+    const schemaUri = isRecord(schema) && typeof schema.$schema === "string" ? schema.$schema : "";
+    const Validator = schemaUri.includes("2020-12") ? Ajv2020 : schemaUri.includes("2019-09") ? Ajv2019 : Ajv;
+    const ajv = new Validator({ allErrors: true, strict: false, multipleOfPrecision: 12, code: { regExp: compileRe2 } });
     const addFormats = formatsModule.default as unknown as (instance: Ajv) => Ajv;
-    addFormats(ajv);
+    addFormats(ajv as unknown as Ajv);
     for (const reference of references.urns) ajv.addSchema(true, reference);
     const validator = ajv.compile(schema as AnySchema);
     const normalizedValues = normalizeSchemaValue(values) as Values;
@@ -76,17 +86,9 @@ export function validateChartSchemas(
       }
     }
 
-    for (const dependency of currentChart.dependencies) {
-      const declaration = Array.isArray(currentChart.metadata.dependencies)
-        ? currentChart.metadata.dependencies.find((entry) => isRecord(entry) && entry.name === dependency.metadata.name)
-        : undefined;
-      const dependencyName = isRecord(declaration) && typeof declaration.alias === "string" && declaration.alias !== ""
-        ? declaration.alias
-        : dependency.metadata.name;
-      const dependencyValues = currentValues[dependencyName];
-      if (dependencyValues !== undefined && dependencyValues !== null && isRecord(dependencyValues)) {
-        validateChart(dependency, dependencyValues);
-      }
+    for (const dependency of enabledChartDependencies(currentChart, currentValues)) {
+      const dependencyValues = currentValues[dependency.name];
+      validateChart(dependency.chart, isRecord(dependencyValues) ? dependencyValues : {});
     }
   };
 

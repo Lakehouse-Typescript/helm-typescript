@@ -1,3 +1,5 @@
+import { isRecord } from "./record.js";
+import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
 import { KubernetesObjectApi, VersionApi } from "@kubernetes/client-node";
 import {
   applyResource,
@@ -13,6 +15,7 @@ import {
   type InstallChartOptions,
 } from "./release-install.js";
 import { getHelmEnvironment } from "./environment.js";
+import { withoutReleaseSignal } from "./release-signals.js";
 import {
   createHelmKubeConfig,
   getKubernetesServerVersion,
@@ -62,6 +65,7 @@ export async function rollbackRelease(
   options: RollbackReleaseOptions,
   storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
 ): Promise<RollbackReleaseResult> {
+  options.signal?.throwIfAborted();
   const releaseName = options.releaseName;
   if (options.description !== undefined && [...options.description].length > 256) {
     throw new Error(`description must be 256 characters or less, got ${[...options.description].length}`);
@@ -77,7 +81,7 @@ export async function rollbackRelease(
   if (options.revision !== undefined && (!Number.isSafeInteger(options.revision) || options.revision < 0)) {
     throw new Error("invalid release revision");
   }
-  const historyMax = options.historyMax ?? 10;
+  const historyMax = options.historyMax ?? Number(getHelmEnvironment(options).HELM_MAX_HISTORY ?? "10");
   if (!Number.isSafeInteger(historyMax) || historyMax < 0) throw new Error("history maximum must be a non-negative integer");
   const releases = (await storage.list({ ...options, namespace }))
     .filter((release) => release.name === releaseName && release.namespace === namespace)
@@ -124,9 +128,10 @@ export async function rollbackRelease(
   await storage.create(record, { ...options, namespace });
   const activeRecord = record;
   const createdResources: Record<string, unknown>[] = [];
-  const api = KubernetesObjectApi.makeApiClient(kubeConfig);
+  const api = HelmKubernetesObjectApi.makeApiClient(kubeConfig);
   installHelmKubeTransport(api, { groups: getHelmKubeGroups(options), ...getHelmKubeRateLimitOptions(options) });
   const currentResources = parseResources(currentRelease.manifest ?? "");
+  const currentByKey = new Map(currentResources.map((resource) => [releaseResourceKey(resource, namespace), resource]));
   const targetResources = parseResources(previousRelease.manifest ?? "").map((resource) => withReleaseMetadata(resource, releaseName, namespace));
   const targetKeys = new Set(targetResources.map((resource) => releaseResourceKey(resource, namespace)));
   let runningRecord = activeRecord;
@@ -138,13 +143,13 @@ export async function rollbackRelease(
     for (const resource of targetResources) {
       const existing = await readResource(api, resource);
       if (!existing) createdResources.push(resource);
-      await applyRollbackResource(api, resource, options, serverSideApply, existing);
+      await applyRollbackResource(api, resource, options, serverSideApply, existing, currentByKey.get(releaseResourceKey(resource, namespace)));
     }
     for (const resource of currentResources) {
       if (targetKeys.has(releaseResourceKey(resource, namespace))) continue;
       const existing = await readResource(api, resource);
       if (!existing || releaseResourceHasKeepPolicy(existing)) continue;
-      await api.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, false, "Background");
+      await api.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, undefined, "Background");
     }
     if (options.wait !== undefined) {
       await waitForResources(
@@ -155,6 +160,7 @@ export async function rollbackRelease(
         resolveHelmWaitStrategy(options.wait),
         kubeConfig,
         getHelmKubeRequestRateLimiter(options),
+        options.signal,
       );
     }
     if (!options.disableHooks) {
@@ -175,7 +181,7 @@ export async function rollbackRelease(
     if (options.cleanupOnFail) {
       for (const resource of createdResources) {
         try {
-          await api.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, false, "Background");
+          await api.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, undefined, "Background");
         } catch {
           // Keep the rollback error as the primary failure.
         }
@@ -187,7 +193,7 @@ export async function rollbackRelease(
       description: `Rollback "${releaseName}" failed: ${errorMessage(error)}`,
     };
     try {
-      await storage.update(failedRecord, { ...options, namespace });
+      await storage.update(failedRecord, { ...withoutReleaseSignal(options), namespace });
     } catch {
       // Preserve the rollback error when release status cannot be updated.
     }
@@ -201,6 +207,7 @@ async function applyRollbackResource(
   options: RollbackReleaseOptions,
   serverSideApply: boolean,
   existing?: Record<string, unknown>,
+  previous?: Record<string, unknown>,
 ): Promise<void> {
   if (options.forceReplace && existing) {
     const metadata = isRecord(resource.metadata) ? resource.metadata : {};
@@ -213,7 +220,7 @@ async function applyRollbackResource(
     return;
   }
   const installOptions: InstallChartOptions = { ...options, serverSideApply };
-  await applyResource(api, resource, installOptions, false, existing);
+  await applyResource(api, resource, installOptions, false, existing, previous);
 }
 
 function recordFromRelease(release: HelmStoredRelease, status: string): HelmReleaseStorageRecord {
@@ -272,9 +279,6 @@ function isHook(value: unknown): value is HelmStoredReleaseHook {
     typeof (value as Record<string, unknown>).path === "string" && typeof (value as Record<string, unknown>).manifest === "string";
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

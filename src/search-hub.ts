@@ -1,3 +1,4 @@
+import { isRecord } from "./record.js";
 import path from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 
@@ -44,7 +45,7 @@ export async function searchChartHub(
 
   let response: Response;
   try {
-    response = await fetch(url, { headers: { "user-agent": "Helm/4.3" } });
+    response = await fetch(url, { headers: { "user-agent": "Helm/4.3" }, signal: AbortSignal.timeout(120_000) });
   } catch (error) {
     throw new Error(`unable to perform search against ${JSON.stringify(endpoint)}`, { cause: error });
   }
@@ -128,8 +129,4 @@ function encodeHubJson(value: unknown): string {
     .replaceAll(">", "\\u003e")
     .replaceAll("\u2028", "\\u2028")
     .replaceAll("\u2029", "\\u2029");
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

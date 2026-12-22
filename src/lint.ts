@@ -1,7 +1,8 @@
+import { isRecord } from "./record.js";
+import { parseHelmYamlDocuments, yamlDocumentValue } from "./yaml.js";
 import { lstat, readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { URL } from "node:url";
-import { parseAllDocuments } from "yaml";
 import { loadChart, validateChartMetadata, type HelmChart } from "./chart.js";
 import { KUBERNETES_API_DEPRECATIONS } from "./kubernetes-deprecations.js";
 import { coalesceChartValues, renderChart } from "./render.js";
@@ -497,7 +498,7 @@ async function lintTemplates(
       add("WARNING", template.name, `document starts with an illegal indent: ${JSON.stringify(firstLine)}, which may cause parsing problems`);
     }
 
-    const documents = parseAllDocuments(renderedContent, { uniqueKeys: true, version: "1.2" });
+    const documents = parseHelmYamlDocuments(renderedContent);
     let parseFailed = false;
     for (const document of documents) {
       if (document.errors.length > 0) {
@@ -508,7 +509,7 @@ async function lintTemplates(
     if (parseFailed) continue;
 
     for (const document of documents) {
-      const resource: unknown = document.toJS();
+      const resource: unknown = yamlDocumentValue(document);
       if (!isRecord(resource)) continue;
       const kind = typeof resource.kind === "string" ? resource.kind : "";
       const metadata = isRecord(resource.metadata) ? resource.metadata : {};
@@ -547,13 +548,13 @@ function getKubernetesDeprecationWarning(apiVersion: string, kind: string, kubeV
 
 function lintCrds(chart: HelmChart, add: (severity: LintSeverity, path: string, message: string) => void): void {
   for (const crd of chart.files.filter((file) => file.name.startsWith("crds/"))) {
-    const documents = parseAllDocuments(crd.data.toString("utf8"), { uniqueKeys: true, version: "1.2" });
+    const documents = parseHelmYamlDocuments(crd.data.toString("utf8"));
     for (const document of documents) {
       if (document.errors.length > 0) {
         for (const error of document.errors) add("ERROR", crd.name, `unable to parse YAML: error converting YAML to JSON: ${formatHelmYamlParserError(error)}`);
         continue;
       }
-      const resource: unknown = document.toJS();
+      const resource: unknown = yamlDocumentValue(document);
       if (!isRecord(resource)) continue;
       if (typeof resource.apiVersion !== "string" || !resource.apiVersion.startsWith("apiextensions.k8s.io")) {
         add("ERROR", crd.name, "apiVersion is not in 'apiextensions.k8s.io'");
@@ -604,9 +605,6 @@ function dnsLabelValidationErrors(name: string, type: "dns1123" | "dns1035"): st
   return errors;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function isLintDependency(value: unknown): value is { name: string; version: string } {
   return isRecord(value) && typeof value.name === "string" && typeof value.version === "string";

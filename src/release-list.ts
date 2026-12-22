@@ -1,4 +1,5 @@
 import { stringify as stringifyYaml } from "yaml";
+import { RE2JS } from "re2js";
 import { compareUtf8 } from "./string-order.js";
 import { KubernetesReleaseStorage, type HelmReleaseStorageOptions, type HelmStoredRelease, type ReleaseStorage } from "./release-storage.js";
 
@@ -37,7 +38,7 @@ export async function listReleases(options: ListReleasesOptions = {}, storage: R
   const selectedStates = selectedReleaseStates(options);
   const regex = options.filter === undefined || options.filter === "" ? undefined : compileReleaseFilter(options.filter);
   const labelSelector = compileLabelSelector(options.selector ?? "");
-  let releases = storedReleases.filter((release) => regex === undefined || regex.test(release.name));
+  let releases = storedReleases.filter((release) => regex === undefined || regex.matcher(release.name).find());
   if (!onlySupersededSelected(options)) releases = latestReleaseVersions(releases);
   releases = releases.filter((release) => selectedStates.has(release.status));
   releases = releases.filter((release) => labelSelector(release.labels));
@@ -115,9 +116,9 @@ function lastDeployedUnixSeconds(value: string | undefined): number {
   return Number.isFinite(timestamp) ? Math.floor(timestamp / 1000) : Number.NEGATIVE_INFINITY;
 }
 
-function compileReleaseFilter(value: string): RegExp {
+function compileReleaseFilter(value: string): RE2JS {
   try {
-    return new RegExp(value, "u");
+    return RE2JS.compile(value);
   } catch (error) {
     throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
   }

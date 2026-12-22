@@ -1,3 +1,4 @@
+import { satisfiesHelmVersion, validHelmConstraint } from "./helm-constraints.js";
 import {
   createCipheriv,
   createDecipheriv,
@@ -21,7 +22,7 @@ import semver from "semver";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { stringify as stringifyYaml } from "yaml";
 import { parseHelmVersion } from "./helm-version.js";
-import { addGoDateDuration, formatGoDate, parseGoDate } from "./go-time.js";
+import { addGoDateDuration, formatGoDate, getGoTimeFields, goDateUTC, parseGoDate } from "./go-time.js";
 import { parseYamlDocument } from "./yaml.js";
 import { compareUtf8 } from "./string-order.js";
 import { formatGoFloatValue, formatGoPrintf } from "./go-format.js";
@@ -56,15 +57,20 @@ export interface TemplateEngineOptions {
 
 export type AsyncTemplateFunction = (...args: unknown[]) => unknown | Promise<unknown>;
 
-const goJsonFields: unique symbol = Symbol("goJsonFields");
-type GoJsonFieldMapping = readonly [sourceField: string, jsonField: string, omitEmpty?: boolean];
-type GoJsonSerializable = Record<string, unknown> & { readonly [goJsonFields]?: readonly GoJsonFieldMapping[] };
+const goStructFields: unique symbol = Symbol("goStructFields");
+const goStructDisplay: unique symbol = Symbol("goStructDisplay");
+const goSemverNormalized: unique symbol = Symbol("goSemverNormalized");
+type GoSemverValue = Record<string, unknown> & { readonly [goSemverNormalized]: string };
+type GoStructFieldMapping = readonly [sourceField: string, jsonField: string, yamlField: string, jsonOmitEmpty?: boolean];
+type GoStructSerializable = Record<string, unknown> & { readonly [goStructFields]?: readonly GoStructFieldMapping[]; readonly [goStructDisplay]?: string };
 
-export function markGoJsonStruct<T extends Record<string, unknown>>(
+export function markGoStruct<T extends Record<string, unknown>>(
   value: T,
-  fields: readonly GoJsonFieldMapping[],
+  fields: readonly GoStructFieldMapping[],
+  display?: string,
 ): T {
-  Object.defineProperty(value, goJsonFields, { value: fields });
+  Object.defineProperty(value, goStructFields, { value: fields });
+  if (display !== undefined) Object.defineProperty(value, goStructDisplay, { value: display });
   return value;
 }
 
@@ -75,6 +81,23 @@ export interface AsyncTemplateRenderOptions {
 export { TemplateExecutionError, TemplateParseError } from './error-definitions.js';
 
 export function formatTemplateExecutionError(error: TemplateExecutionError): string {
+  if (error.functionName === "include" && error.detail.startsWith("rendering template has a nested reference name:")) {
+    const frames = [
+      ...error.templateFrames,
+      {
+        templateName: error.templateName,
+        executionName: error.executionName ?? error.templateName,
+        line: error.line,
+        column: error.column,
+        operation: error.operation,
+        functionName: error.functionName,
+      },
+    ];
+    return `${frames.map((frame) =>
+      `template: ${frame.templateName}:${frame.line}:${frame.column}: executing "${frame.executionName}" at <${frame.operation}>: error calling ${frame.functionName}: `,
+    ).join("")}${error.detail}`;
+  }
+
   const outerFrames = error.templateFrames.map((frame) =>
     `${frame.templateName}:${frame.line}:${frame.column}\n  executing "${frame.executionName}" at <${frame.operation}>:\n    error calling ${frame.functionName}:`,
   );
@@ -90,9 +113,144 @@ interface Context {
   readonly root: unknown;
   readonly filename: string;
   readonly depth: number;
+  readonly renderState: TemplateRenderState;
   dot: unknown;
   scope: Scope;
 }
+
+interface BranchContextResult {
+  readonly context: Context;
+  readonly expressionEvaluated: boolean;
+  readonly expressionValue?: unknown;
+}
+
+interface TemplateRenderState {
+  readonly functions: ReadonlyMap<string, Callable>;
+  readonly programOverrides: Map<string, TemplateNode[]>;
+  readonly sourceOverrides: Map<string, string>;
+  readonly templateSourceFileOverrides: Map<string, string>;
+  readonly activeTemplates: Map<string, number>;
+  readonly activeIncludes: Map<string, number>;
+}
+
+type SyncTemplateTask = Generator<unknown, unknown, unknown>;
+
+function createTemplateRenderState(functions: ReadonlyMap<string, Callable>): TemplateRenderState {
+  return {
+    functions,
+    programOverrides: new Map(),
+    sourceOverrides: new Map(),
+    templateSourceFileOverrides: new Map(),
+    activeTemplates: new Map(),
+    activeIncludes: new Map(),
+  };
+}
+
+function isSyncTemplateTask(value: unknown): value is SyncTemplateTask {
+  return value !== null && typeof value === "object" && typeof (value as { next?: unknown }).next === "function";
+}
+
+const templateInvocation: unique symbol = Symbol("templateInvocation");
+interface TemplateInvocation {
+  readonly [templateInvocation]: true;
+  readonly name?: string;
+  readonly invoke: () => unknown;
+}
+
+function isTemplateInvocation(value: unknown): value is TemplateInvocation {
+  return value !== null && typeof value === "object" && templateInvocation in value;
+}
+
+function runSyncTemplateTask<Result>(rootTask: SyncTemplateTask): Result {
+  const tasks: SyncTemplateTask[] = [rootTask];
+  let input: unknown;
+  let pendingError: unknown;
+  let shouldThrow = false;
+
+  while (tasks.length > 0) {
+    const current = tasks[tasks.length - 1];
+    if (!current) throw new Error("template execution ended without a result");
+
+    let result: IteratorResult<unknown, unknown>;
+    try {
+      result = shouldThrow ? current.throw(pendingError) : current.next(input);
+    } catch (error) {
+      tasks.pop();
+      if (tasks.length === 0) throw error;
+      pendingError = error;
+      shouldThrow = true;
+      input = undefined;
+      continue;
+    }
+
+    pendingError = undefined;
+    shouldThrow = false;
+    input = undefined;
+    if (result.done) {
+      tasks.pop();
+      if (tasks.length === 0) return result.value as Result;
+      input = result.value;
+      continue;
+    }
+
+    if (isTemplateInvocation(result.value)) {
+      try {
+        input = result.value.name === undefined ? result.value.invoke() : invokeTemplateFunction(result.value.name, result.value.invoke);
+      } catch (error) {
+        pendingError = error;
+        shouldThrow = true;
+      }
+      continue;
+    }
+    if (!isSyncTemplateTask(result.value)) throw new Error("template execution yielded an invalid task");
+    tasks.push(result.value);
+  }
+
+  throw new Error("template execution ended without a result");
+}
+
+async function runAsyncTemplateTask<Result>(rootTask: SyncTemplateTask): Promise<Result> {
+  const tasks: SyncTemplateTask[] = [rootTask];
+  let input: unknown;
+  let pendingError: unknown;
+  let shouldThrow = false;
+  while (tasks.length > 0) {
+    const current = tasks[tasks.length - 1];
+    if (!current) throw new Error("template execution ended without a result");
+    let result: IteratorResult<unknown, unknown>;
+    try {
+      result = shouldThrow ? current.throw(pendingError) : current.next(input);
+    } catch (error) {
+      tasks.pop();
+      if (tasks.length === 0) throw error;
+      pendingError = error;
+      shouldThrow = true;
+      input = undefined;
+      continue;
+    }
+    pendingError = undefined;
+    shouldThrow = false;
+    input = undefined;
+    if (result.done) {
+      tasks.pop();
+      if (tasks.length === 0) return result.value as Result;
+      input = result.value;
+    } else if (isTemplateInvocation(result.value)) {
+      try {
+        input = result.value.name === undefined ? await result.value.invoke() : await invokeTemplateFunctionAsync(result.value.name, result.value.invoke);
+      } catch (error) {
+        pendingError = error;
+        shouldThrow = true;
+      }
+    } else {
+      if (!isSyncTemplateTask(result.value)) throw new Error("template execution yielded an invalid task");
+      tasks.push(result.value);
+    }
+  }
+  throw new Error("template execution ended without a result");
+}
+
+const maximumTemplateIncludeDepth = 1_000;
 
 class TemplateFunctionExecutionError extends Error {
   pipelineCommandIndex: number | undefined;
@@ -115,8 +273,10 @@ class TemplateArgumentTypeError extends Error {
 
 type Callable = (args: unknown[], context: Context) => unknown;
 
-const breakLoop = Symbol("template-break");
-const continueLoop = Symbol("template-continue");
+class TemplateLoopControl {
+  output = "";
+  constructor(readonly kind: "break" | "continue") {}
+}
 
 export class TemplateEngine {
   private readonly programs = new Map<string, TemplateNode[]>();
@@ -129,15 +289,14 @@ export class TemplateEngine {
   private readonly lintMode: boolean;
   private readonly maxRecursion: number;
   private readonly maxRangeIterations: number;
-  private readonly activeTemplates = new Map<string, number>();
   private inlineTemplateId = 0;
 
   constructor(options: TemplateEngineOptions = {}) {
     this.strict = options.strict ?? false;
     this.strictFunctionValidation = options.strictFunctionValidation ?? false;
     this.lintMode = options.lintMode ?? false;
-    this.maxRecursion = options.maxRecursion ?? 1000;
-    this.maxRangeIterations = options.maxRangeIterations ?? 100_000;
+    this.maxRecursion = options.maxRecursion ?? 100_000;
+    this.maxRangeIterations = options.maxRangeIterations ?? Number.POSITIVE_INFINITY;
     this.functions = createFunctionMap(this.lintMode);
     for (const [name, fn] of Object.entries(options.functions ?? {})) this.functions.set(name, (args) => fn(...args));
   }
@@ -160,21 +319,21 @@ export class TemplateEngine {
   }
 
   render(name: string, data: unknown): string {
-    return this.renderNamed(name, data, 0);
+    return runSyncTemplateTask<string>(this.renderNamed(name, data, 0, this.createTemplateRenderState()));
   }
 
   renderAll(data: unknown): Map<string, string> {
     const output = new Map<string, string>();
     for (const name of this.fileNames) {
       if (name.split("/").at(-1)?.startsWith("_")) continue;
-      output.set(name, this.renderNamed(name, data, 0));
+      output.set(name, runSyncTemplateTask<string>(this.renderNamed(name, data, 0, this.createTemplateRenderState())));
     }
     return output;
   }
 
   async renderAsync(name: string, data: unknown, options: AsyncTemplateRenderOptions = {}): Promise<string> {
     const functions = this.makeAsyncFunctionMap(options.functions);
-    return this.renderNamedAsync(name, data, 0, functions);
+    return runAsyncTemplateTask<string>(this.renderNamed(name, data, 0, createTemplateRenderState(functions)));
   }
 
   async renderAllAsync(data: unknown, options: AsyncTemplateRenderOptions = {}): Promise<Map<string, string>> {
@@ -182,41 +341,66 @@ export class TemplateEngine {
     const output = new Map<string, string>();
     for (const name of this.fileNames) {
       if (name.split("/").at(-1)?.startsWith("_")) continue;
-      output.set(name, await this.renderNamedAsync(name, data, 0, functions));
+      output.set(name, await runAsyncTemplateTask<string>(this.renderNamed(name, data, 0, createTemplateRenderState(functions))));
     }
     return output;
   }
 
-  private registerDefinitions(nodes: TemplateNode[], sourceFileName: string): void {
+  private createTemplateRenderState(): TemplateRenderState {
+    return createTemplateRenderState(this.functions);
+  }
+
+  private getProgram(name: string, renderState: TemplateRenderState): TemplateNode[] | undefined {
+    return renderState.programOverrides.get(name) ?? this.programs.get(name);
+  }
+
+  private hasProgram(name: string, renderState: TemplateRenderState): boolean {
+    return this.getProgram(name, renderState) !== undefined;
+  }
+
+  private getTemplateSourceFile(name: string, renderState: TemplateRenderState): string {
+    return renderState.templateSourceFileOverrides.get(name) ?? this.templateSourceFiles.get(name) ?? name;
+  }
+
+  private getTemplateSource(name: string, renderState: TemplateRenderState): string {
+    return renderState.sourceOverrides.get(name) ?? this.sources.get(name) ?? "";
+  }
+
+  private registerDefinitions(
+    nodes: TemplateNode[],
+    sourceFileName: string,
+    programs = this.programs,
+    templateSourceFiles = this.templateSourceFiles,
+  ): void {
     for (const node of nodes) {
       if (node.kind === "define" || node.kind === "block") {
-        this.programs.set(node.name, node.body);
-        this.templateSourceFiles.set(node.name, sourceFileName);
-        this.registerDefinitions(node.body, sourceFileName);
+        programs.set(node.name, node.body);
+        templateSourceFiles.set(node.name, sourceFileName);
+        this.registerDefinitions(node.body, sourceFileName, programs, templateSourceFiles);
       } else if (node.kind === "if" || node.kind === "with" || node.kind === "range") {
-        this.registerDefinitions(node.body, sourceFileName);
-        this.registerDefinitions(node.otherwise, sourceFileName);
+        this.registerDefinitions(node.body, sourceFileName, programs, templateSourceFiles);
+        this.registerDefinitions(node.otherwise, sourceFileName, programs, templateSourceFiles);
       }
     }
   }
 
-  private renderNamed(name: string, data: unknown, depth: number): string {
+  private *renderNamed(name: string, data: unknown, depth: number, renderState: TemplateRenderState): SyncTemplateTask {
     if (depth > this.maxRecursion) throw new Error(`template recursion limit exceeded for ${JSON.stringify(name)}`);
-    const nodes = this.programs.get(name);
+    const nodes = this.getProgram(name, renderState);
     if (!nodes) throw new Error(`no template ${JSON.stringify(name)} associated with this template`);
-    const active = this.activeTemplates.get(name) ?? 0;
+    const active = renderState.activeTemplates.get(name) ?? 0;
     if (active > this.maxRecursion) throw new Error(`template recursion limit exceeded for ${JSON.stringify(name)}`);
-    this.activeTemplates.set(name, active + 1);
+    renderState.activeTemplates.set(name, active + 1);
     try {
       const scope: Scope = { values: new Map([["$", data]]) };
-      const context: Context = { root: data, dot: data, scope, filename: name, depth };
-      return this.renderNodes(nodes, context, depth);
+      const context: Context = { root: data, dot: data, scope, filename: name, depth, renderState };
+      return yield this.renderNodes(nodes, context, depth);
     } finally {
-      this.activeTemplates.set(name, active);
+      renderState.activeTemplates.set(name, active);
     }
   }
 
-  private renderNodes(nodes: TemplateNode[], context: Context, depth: number): string {
+  private *renderNodes(nodes: TemplateNode[], context: Context, depth: number): SyncTemplateTask {
     if (depth > this.maxRecursion) throw new Error(`template nesting limit exceeded in ${JSON.stringify(context.filename)}`);
     let output = "";
     for (const node of nodes) {
@@ -226,110 +410,117 @@ export class TemplateEngine {
             output += node.value;
             break;
           case "output":
-            output += formatTemplateOutput(this.evaluate(node.expression, context));
+            output += formatTemplateOutput((yield this.evaluate(node.expression, context)) as unknown);
             break;
           case "assignment": {
-            const value = this.evaluate(node.expression, context);
+            const value = (yield this.evaluate(node.expression, context)) as unknown;
             assignVariable(context.scope, node.name, value, node.operator);
             break;
           }
           case "if": {
-            const branch = this.branchContext(context, node.declaration, node.expression);
-            const conditionValue = branch.expressionEvaluated ? branch.expressionValue : this.evaluate(node.expression, branch.context);
+            const branch = (yield this.branchContext(context, node.declaration, node.expression)) as BranchContextResult;
+            const conditionValue = branch.expressionEvaluated ? branch.expressionValue : (yield this.evaluate(node.expression, branch.context)) as unknown;
             const selected = isTruthy(conditionValue) ? node.body : node.otherwise;
-            output += this.renderNodes(selected, branch.context, depth + 1);
+            output += (yield this.renderNodes(selected, branch.context, depth + 1)) as string;
             break;
           }
           case "with": {
-            const branch = this.branchContext(context, node.declaration, node.expression);
-            const value = branch.expressionEvaluated ? branch.expressionValue : this.evaluate(node.expression, branch.context);
+            const branch = (yield this.branchContext(context, node.declaration, node.expression)) as BranchContextResult;
+            const value = branch.expressionEvaluated ? branch.expressionValue : (yield this.evaluate(node.expression, branch.context)) as unknown;
             if (isTruthy(value)) {
               branch.context.dot = value;
-              output += this.renderNodes(node.body, branch.context, depth + 1);
+              output += (yield this.renderNodes(node.body, branch.context, depth + 1)) as string;
             } else {
-              output += this.renderNodes(node.otherwise, branch.context, depth + 1);
+              output += (yield this.renderNodes(node.otherwise, branch.context, depth + 1)) as string;
             }
             break;
           }
           case "range":
-            output += this.renderRange(node, context, depth);
+            output += (yield this.renderRange(node, context, depth)) as string;
             break;
           case "template": {
-            if (!this.programs.has(node.name)) throw new Error(`template ${JSON.stringify(node.name)} not defined`);
-            const value = node.expression ? this.evaluate(node.expression, context) : undefined;
-            output += this.renderNamed(node.name, value, depth + 1);
+            if (!this.hasProgram(node.name, context.renderState)) throw new Error(`template ${JSON.stringify(node.name)} not defined`);
+            const value = node.expression ? (yield this.evaluate(node.expression, context)) as unknown : undefined;
+            output += (yield this.renderNamed(node.name, value, depth + 1, context.renderState)) as string;
             break;
           }
           case "define":
             break;
           case "block": {
-            this.programs.set(node.name, node.body);
-            const value = node.expression ? this.evaluate(node.expression, context) : context.dot;
-            output += this.renderNamed(node.name, value, depth + 1);
+            context.renderState.programOverrides.set(node.name, node.body);
+            const value = node.expression ? (yield this.evaluate(node.expression, context)) as unknown : context.dot;
+            output += (yield this.renderNamed(node.name, value, depth + 1, context.renderState)) as string;
             break;
           }
           case "break":
-            throw breakLoop;
+            throw new TemplateLoopControl("break");
           case "continue":
-            throw continueLoop;
+            throw new TemplateLoopControl("continue");
         }
       } catch (error) {
-        if (error === breakLoop || error === continueLoop || error instanceof TemplateExecutionError || node.action === undefined || node.offset === undefined) {
+        if (error instanceof TemplateLoopControl) {
+          error.output = output + error.output;
           throw error;
         }
-        const sourceFileName = this.templateSourceFiles.get(context.filename) ?? context.filename;
-        throw wrapTemplateExecutionError(error, sourceFileName, context.filename, node.action, node.offset, this.sources.get(sourceFileName) ?? "");
+        if (error instanceof TemplateExecutionError || node.action === undefined || node.offset === undefined) {
+          throw error;
+        }
+        const sourceFileName = this.getTemplateSourceFile(context.filename, context.renderState);
+        throw wrapTemplateExecutionError(error, sourceFileName, context.filename, node.action, node.offset, this.getTemplateSource(sourceFileName, context.renderState));
       }
     }
     return output;
   }
 
-  private branchContext(
+  private *branchContext(
     context: Context,
     declaration: VariableDeclaration | undefined,
     expression: Expression,
-  ): { context: Context; expressionEvaluated: boolean; expressionValue?: unknown } {
+  ): SyncTemplateTask {
     const childScope: Scope = { values: new Map(), parent: context.scope };
-    const branch: Context = { root: context.root, filename: context.filename, dot: context.dot, scope: childScope, depth: context.depth + 1 };
+    const branch: Context = { root: context.root, filename: context.filename, dot: context.dot, scope: childScope, depth: context.depth + 1, renderState: context.renderState };
     if (declaration) {
-      const value = this.evaluate(declaration.initializer ?? expression, branch);
+      const value = (yield this.evaluate(declaration.initializer ?? expression, branch)) as unknown;
       assignDeclaration(branch.scope, declaration, [value]);
       return { context: branch, expressionEvaluated: declaration.initializer === undefined, expressionValue: value };
     }
     return { context: branch, expressionEvaluated: false };
   }
 
-  private renderRange(node: Extract<TemplateNode, { kind: "range" }>, context: Context, depth: number): string {
-    const rangeContext = this.branchContext(context, undefined, node.expression).context;
-    const value = this.evaluate(node.expression, rangeContext);
+  private *renderRange(node: Extract<TemplateNode, { kind: "range" }>, context: Context, depth: number): SyncTemplateTask {
+    const rangeContext = ((yield this.branchContext(context, undefined, node.expression)) as BranchContextResult).context;
+    const value = (yield this.evaluate(node.expression, rangeContext)) as unknown;
     initializeRangeDeclaration(rangeContext.scope, node.declaration, value);
     const entries = rangeEntries(value, this.maxRangeIterations, node.declaration?.names.length ?? 0);
-    if (entries.length === 0) return this.renderNodes(node.otherwise, rangeContext, depth + 1);
+    if (entries.length === 0) return yield this.renderNodes(node.otherwise, rangeContext, depth + 1);
     if (entries.length > this.maxRangeIterations) throw new Error(`template range exceeds ${this.maxRangeIterations} iterations`);
 
     let output = "";
     for (const [key, item] of entries) {
       const scope: Scope = { values: new Map(), parent: rangeContext.scope };
       if (node.declaration) assignDeclaration(scope, node.declaration, node.declaration.names.length > 1 ? [key, item] : [item]);
-      const itemContext: Context = { root: context.root, filename: context.filename, dot: item, scope, depth: context.depth + 1 };
+      const itemContext: Context = { root: context.root, filename: context.filename, dot: item, scope, depth: context.depth + 1, renderState: context.renderState };
       try {
-        output += this.renderNodes(node.body, itemContext, depth + 1);
+        output += (yield this.renderNodes(node.body, itemContext, depth + 1)) as string;
       } catch (error) {
-        if (error === breakLoop) break;
-        if (error === continueLoop) continue;
+        if (error instanceof TemplateLoopControl) {
+          output += error.output;
+          if (error.kind === "break") break;
+          continue;
+        }
         throw error;
       }
     }
     return output;
   }
 
-  private evaluate(expression: Expression, context: Context): unknown {
+  private *evaluate(expression: Expression, context: Context): SyncTemplateTask {
     let value: unknown;
     for (let index = 0; index < expression.commands.length; index += 1) {
       const command = expression.commands[index];
       if (!command) continue;
       try {
-        value = this.evaluateCommand(command.terms, context, index > 0 ? value : undefined, index > 0);
+        value = (yield this.evaluateCommand(command.terms, context, index > 0 ? value : undefined, index > 0)) as unknown;
       } catch (error) {
         if (error instanceof TemplateFunctionExecutionError || error instanceof TemplateArgumentTypeError) error.pipelineCommandIndex = index;
         throw error;
@@ -338,7 +529,7 @@ export class TemplateEngine {
     return value;
   }
 
-  private evaluateCommand(terms: Term[], context: Context, pipedValue: unknown, hasPipe: boolean): unknown {
+  private *evaluateCommand(terms: Term[], context: Context, pipedValue: unknown, hasPipe: boolean): SyncTemplateTask {
     const first = terms[0];
     if (!first) return undefined;
     const args = terms.slice(1);
@@ -352,7 +543,7 @@ export class TemplateEngine {
         if (inputs.length === 0) throw new Error(`${first.name} requires at least one argument`);
         let last: unknown;
         for (const term of inputs) {
-          last = this.evaluateTerm(term, context);
+          last = (yield this.evaluateTerm(term, context)) as unknown;
           if (first.name === "and" && !isTruthy(last)) return last;
           if (first.name === "or" && isTruthy(last)) return last;
         }
@@ -361,75 +552,102 @@ export class TemplateEngine {
 
       if (first.name === "include") {
         validateTemplateFunctionArityAtCall("include", args.length + (hasPipe ? 1 : 0), first.start);
-        const values = args.map((term) => this.evaluateTerm(term, context));
+        const values: unknown[] = [];
+        for (const term of args) values.push((yield this.evaluateTerm(term, context)) as unknown);
         if (hasPipe) values.push(pipedValue);
-        return invokeTemplateFunction("include", () => this.renderNamed(String(values[0]), values[1], context.depth + 1));
+        try {
+          return yield this.renderIncludedTemplate(String(values[0]), values[1], context.depth + 1, context.renderState);
+        } catch (error) {
+          return invokeTemplateFunction("include", () => { throw error; });
+        }
       }
       if (first.name === "tpl") {
         validateTemplateFunctionArityAtCall("tpl", args.length + (hasPipe ? 1 : 0), first.start);
-        const values = args.map((term) => this.evaluateTerm(term, context));
+        const values: unknown[] = [];
+        for (const term of args) values.push((yield this.evaluateTerm(term, context)) as unknown);
         if (hasPipe) values.push(pipedValue);
-        return invokeTemplateFunction("tpl", () => this.renderInline(String(values[0]), values[1], context.depth + 1));
+        try {
+          return yield this.renderInline(String(values[0]), values[1], context.depth + 1, context.renderState);
+        } catch (error) {
+          return invokeTemplateFunction("tpl", () => { throw error; });
+        }
       }
 
-      const functionValue = this.functions.get(first.name);
+      const functionValue = context.renderState.functions.get(first.name);
       if (!functionValue) throw new Error(`function ${JSON.stringify(first.name)} not defined`);
       validateTemplateFunctionArityAtCall(first.name, args.length + (hasPipe ? 1 : 0), first.start);
-      const values = args.map((term) => this.evaluateTerm(term, context));
+      const values: unknown[] = [];
+      for (const term of args) values.push((yield this.evaluateTerm(term, context)) as unknown);
       coerceTemplateIntegerLiteralArguments(first.name, args, values);
       coerceTemplateFloatLiteralArguments(first.name, args, values);
       if (hasPipe) values.push(pipedValue);
       try {
-        return invokeTemplateFunction(first.name, () => functionValue(values, context));
+        return yield { [templateInvocation]: true, name: first.name, invoke: () => functionValue(values, context) } satisfies TemplateInvocation;
       } catch (error) {
         annotateTemplateArgumentError(error, args, values);
         throw error;
       }
     }
 
-    const value = this.evaluateTerm(first, context);
+    const value = (yield this.evaluateTerm(first, context)) as unknown;
     if (args.length === 0 && !hasPipe && typeof value !== "function") return value;
-    const values = args.map((term) => this.evaluateTerm(term, context));
+    const values: unknown[] = [];
+    for (const term of args) values.push((yield this.evaluateTerm(term, context)) as unknown);
     if (hasPipe) values.push(pipedValue);
-    if (typeof value === "function") return (value as Callable)(values, context);
+    if (typeof value === "function") return yield { [templateInvocation]: true, invoke: () => (value as Callable)(values, context) } satisfies TemplateInvocation;
     throw new Error("template expression has arguments after a non-function value");
   }
 
-  private renderInline(source: string, data: unknown, depth: number): string {
-    const name = `__inline_${this.inlineTemplateId++}`;
-    const nodes = parseInlineTemplate(source, this.functions, this.strictFunctionValidation);
-    const previousPrograms = new Map(this.programs);
-    const previousSources = new Map(this.sources);
-    const previousTemplateSourceFiles = new Map(this.templateSourceFiles);
-    this.programs.set(name, nodes);
-    this.sources.set(name, source);
-    this.registerDefinitions(nodes, name);
+  private *renderIncludedTemplate(name: string, data: unknown, depth: number, renderState: TemplateRenderState): SyncTemplateTask {
+    const active = renderState.activeIncludes.get(name) ?? 0;
+    if (active > maximumTemplateIncludeDepth) {
+      throw new Error(`rendering template has a nested reference name: ${name}: unable to execute template`);
+    }
+    renderState.activeIncludes.set(name, active + 1);
     try {
-      const scope: Scope = { values: new Map([["$", data]]) };
-      const context: Context = { root: data, dot: data, scope, filename: name, depth };
-      return this.renderNodes(nodes, context, depth);
+      return yield this.renderNamed(name, data, depth, renderState);
     } finally {
-      restoreTemplateMap(this.programs, previousPrograms);
-      restoreTemplateMap(this.sources, previousSources);
-      restoreTemplateMap(this.templateSourceFiles, previousTemplateSourceFiles);
+      renderState.activeIncludes.set(name, active);
     }
   }
 
-  private evaluateTerm(term: Term, context: Context): unknown {
+  private *renderInline(source: string, data: unknown, depth: number, renderState: TemplateRenderState): SyncTemplateTask {
+    const name = `__inline_${this.inlineTemplateId++}`;
+    const nodes = parseInlineTemplate(source, renderState.functions, this.strictFunctionValidation);
+    const previousPrograms = new Map(renderState.programOverrides);
+    const previousSources = new Map(renderState.sourceOverrides);
+    const previousTemplateSourceFiles = new Map(renderState.templateSourceFileOverrides);
+    renderState.programOverrides.set(name, nodes);
+    renderState.sourceOverrides.set(name, source);
+    this.registerDefinitions(nodes, name, renderState.programOverrides, renderState.templateSourceFileOverrides);
+    try {
+      const scope: Scope = { values: new Map([["$", data]]) };
+      const context: Context = { root: data, dot: data, scope, filename: name, depth, renderState };
+      return yield this.renderNodes(nodes, context, depth);
+    } finally {
+      restoreTemplateMap(renderState.programOverrides, previousPrograms);
+      restoreTemplateMap(renderState.sourceOverrides, previousSources);
+      restoreTemplateMap(renderState.templateSourceFileOverrides, previousTemplateSourceFiles);
+    }
+  }
+
+  private *evaluateTerm(term: Term, context: Context): SyncTemplateTask {
     switch (term.kind) {
       case "literal":
         return evaluateLiteralValue(term);
       case "identifier":
-        throw new Error(`function ${JSON.stringify(term.name)} requires arguments`);
+        return yield this.evaluateCommand([term], context, undefined, false);
       case "path":
         if (term.value === ".") return context.dot;
         return this.selectPath(context.dot, term.value.slice(1).split("."), context);
       case "variable":
         return this.evaluateVariable(term.value, context);
       case "pipeline":
-        return this.evaluate(term.expression, context);
-      case "field":
-        return selectField(this.evaluateTerm(term.target, context), term.name, context, this.strict);
+        return yield this.evaluate(term.expression, context);
+      case "field": {
+        const target = (yield this.evaluateTerm(term.target, context)) as unknown;
+        return target === null || target === undefined ? undefined : selectField(target, term.name, context, this.strict);
+      }
     }
   }
 
@@ -458,263 +676,7 @@ export class TemplateEngine {
     return result;
   }
 
-  private async renderNamedAsync(name: string, data: unknown, depth: number, functions: Map<string, Callable>): Promise<string> {
-    if (depth > this.maxRecursion) throw new Error(`template recursion limit exceeded for ${JSON.stringify(name)}`);
-    const nodes = this.programs.get(name);
-    if (!nodes) throw new Error(`no template ${JSON.stringify(name)} associated with this template`);
-    const active = this.activeTemplates.get(name) ?? 0;
-    if (active > this.maxRecursion) throw new Error(`template recursion limit exceeded for ${JSON.stringify(name)}`);
-    this.activeTemplates.set(name, active + 1);
-    try {
-      const scope: Scope = { values: new Map([["$", data]]) };
-      const context: Context = { root: data, dot: data, scope, filename: name, depth };
-      return await this.renderNodesAsync(nodes, context, depth, functions);
-    } finally {
-      this.activeTemplates.set(name, active);
-    }
-  }
 
-  private async renderNodesAsync(
-    nodes: TemplateNode[],
-    context: Context,
-    depth: number,
-    functions: Map<string, Callable>,
-  ): Promise<string> {
-    if (depth > this.maxRecursion) throw new Error(`template nesting limit exceeded in ${JSON.stringify(context.filename)}`);
-    let output = "";
-    for (const node of nodes) {
-      try {
-        switch (node.kind) {
-          case "text":
-            output += node.value;
-            break;
-          case "output":
-            output += formatTemplateOutput(await this.evaluateAsync(node.expression, context, functions));
-            break;
-          case "assignment": {
-            const value = await this.evaluateAsync(node.expression, context, functions);
-            assignVariable(context.scope, node.name, value, node.operator);
-            break;
-          }
-          case "if": {
-            const branch = await this.branchContextAsync(context, node.declaration, node.expression, functions);
-            const conditionValue = branch.expressionEvaluated
-              ? branch.expressionValue
-              : await this.evaluateAsync(node.expression, branch.context, functions);
-            const selected = isTruthy(conditionValue) ? node.body : node.otherwise;
-            output += await this.renderNodesAsync(selected, branch.context, depth + 1, functions);
-            break;
-          }
-          case "with": {
-            const branch = await this.branchContextAsync(context, node.declaration, node.expression, functions);
-            const value = branch.expressionEvaluated
-              ? branch.expressionValue
-              : await this.evaluateAsync(node.expression, branch.context, functions);
-            if (isTruthy(value)) {
-              branch.context.dot = value;
-              output += await this.renderNodesAsync(node.body, branch.context, depth + 1, functions);
-            } else {
-              output += await this.renderNodesAsync(node.otherwise, branch.context, depth + 1, functions);
-            }
-            break;
-          }
-          case "range":
-            output += await this.renderRangeAsync(node, context, depth, functions);
-            break;
-          case "template": {
-            if (!this.programs.has(node.name)) throw new Error(`template ${JSON.stringify(node.name)} not defined`);
-            const value = node.expression ? await this.evaluateAsync(node.expression, context, functions) : undefined;
-            output += await this.renderNamedAsync(node.name, value, depth + 1, functions);
-            break;
-          }
-          case "define":
-            break;
-          case "block": {
-            this.programs.set(node.name, node.body);
-            const value = node.expression ? await this.evaluateAsync(node.expression, context, functions) : context.dot;
-            output += await this.renderNamedAsync(node.name, value, depth + 1, functions);
-            break;
-          }
-          case "break":
-            throw breakLoop;
-          case "continue":
-            throw continueLoop;
-        }
-      } catch (error) {
-        if (error === breakLoop || error === continueLoop || error instanceof TemplateExecutionError || node.action === undefined || node.offset === undefined) {
-          throw error;
-        }
-        const sourceFileName = this.templateSourceFiles.get(context.filename) ?? context.filename;
-        throw wrapTemplateExecutionError(error, sourceFileName, context.filename, node.action, node.offset, this.sources.get(sourceFileName) ?? "");
-      }
-    }
-    return output;
-  }
-
-  private async branchContextAsync(
-    context: Context,
-    declaration: VariableDeclaration | undefined,
-    expression: Expression,
-    functions: Map<string, Callable>,
-  ): Promise<{ context: Context; expressionEvaluated: boolean; expressionValue?: unknown }> {
-    const childScope: Scope = { values: new Map(), parent: context.scope };
-    const branch: Context = { root: context.root, filename: context.filename, dot: context.dot, scope: childScope, depth: context.depth + 1 };
-    if (declaration) {
-      const value = await this.evaluateAsync(declaration.initializer ?? expression, branch, functions);
-      assignDeclaration(branch.scope, declaration, [value]);
-      return { context: branch, expressionEvaluated: declaration.initializer === undefined, expressionValue: value };
-    }
-    return { context: branch, expressionEvaluated: false };
-  }
-
-  private async renderRangeAsync(
-    node: Extract<TemplateNode, { kind: "range" }>,
-    context: Context,
-    depth: number,
-    functions: Map<string, Callable>,
-  ): Promise<string> {
-    const rangeContext = (await this.branchContextAsync(context, undefined, node.expression, functions)).context;
-    const value = await this.evaluateAsync(node.expression, rangeContext, functions);
-    initializeRangeDeclaration(rangeContext.scope, node.declaration, value);
-    const entries = rangeEntries(value, this.maxRangeIterations, node.declaration?.names.length ?? 0);
-    if (entries.length === 0) return this.renderNodesAsync(node.otherwise, rangeContext, depth + 1, functions);
-    if (entries.length > this.maxRangeIterations) throw new Error(`template range exceeds ${this.maxRangeIterations} iterations`);
-
-    let output = "";
-    for (const [key, item] of entries) {
-      const scope: Scope = { values: new Map(), parent: rangeContext.scope };
-      if (node.declaration) assignDeclaration(scope, node.declaration, node.declaration.names.length > 1 ? [key, item] : [item]);
-      const itemContext: Context = { root: context.root, filename: context.filename, dot: item, scope, depth: context.depth + 1 };
-      try {
-        output += await this.renderNodesAsync(node.body, itemContext, depth + 1, functions);
-      } catch (error) {
-        if (error === breakLoop) break;
-        if (error === continueLoop) continue;
-        throw error;
-      }
-    }
-    return output;
-  }
-
-  private async evaluateAsync(expression: Expression, context: Context, functions: Map<string, Callable>): Promise<unknown> {
-    let value: unknown;
-    for (let index = 0; index < expression.commands.length; index += 1) {
-      const command = expression.commands[index];
-      if (!command) continue;
-      try {
-        value = await this.evaluateCommandAsync(command.terms, context, index > 0 ? value : undefined, index > 0, functions);
-      } catch (error) {
-        if (error instanceof TemplateFunctionExecutionError || error instanceof TemplateArgumentTypeError) error.pipelineCommandIndex = index;
-        throw error;
-      }
-    }
-    return value;
-  }
-
-  private async evaluateCommandAsync(
-    terms: Term[],
-    context: Context,
-    pipedValue: unknown,
-    hasPipe: boolean,
-    functions: Map<string, Callable>,
-  ): Promise<unknown> {
-    const first = terms[0];
-    if (!first) return undefined;
-    const args = terms.slice(1);
-    if (first.kind === "literal" && first.value === null && first.numericType === undefined) {
-      throw new Error("nil is not a command");
-    }
-
-    if (first.kind === "identifier") {
-      if (first.name === "and" || first.name === "or") {
-        const inputs = hasPipe ? [...args, { kind: "literal", value: pipedValue } satisfies Term] : args;
-        if (inputs.length === 0) throw new Error(`${first.name} requires at least one argument`);
-        let last: unknown;
-        for (const term of inputs) {
-          last = await this.evaluateTermAsync(term, context, functions);
-          if (first.name === "and" && !isTruthy(last)) return last;
-          if (first.name === "or" && isTruthy(last)) return last;
-        }
-        return last;
-      }
-
-      if (first.name === "include") {
-        validateTemplateFunctionArityAtCall("include", args.length + (hasPipe ? 1 : 0), first.start);
-        const values: unknown[] = [];
-        for (const term of args) values.push(await this.evaluateTermAsync(term, context, functions));
-        if (hasPipe) values.push(pipedValue);
-        return invokeTemplateFunctionAsync("include", () => this.renderNamedAsync(String(values[0]), values[1], context.depth + 1, functions));
-      }
-      if (first.name === "tpl") {
-        validateTemplateFunctionArityAtCall("tpl", args.length + (hasPipe ? 1 : 0), first.start);
-        const values: unknown[] = [];
-        for (const term of args) values.push(await this.evaluateTermAsync(term, context, functions));
-        if (hasPipe) values.push(pipedValue);
-        return invokeTemplateFunctionAsync("tpl", () => this.renderInlineAsync(String(values[0]), values[1], context.depth + 1, functions));
-      }
-
-      const functionValue = functions.get(first.name);
-      if (!functionValue) throw new Error(`function ${JSON.stringify(first.name)} not defined`);
-      validateTemplateFunctionArityAtCall(first.name, args.length + (hasPipe ? 1 : 0), first.start);
-      const values: unknown[] = [];
-      for (const term of args) values.push(await this.evaluateTermAsync(term, context, functions));
-      coerceTemplateIntegerLiteralArguments(first.name, args, values);
-      coerceTemplateFloatLiteralArguments(first.name, args, values);
-      if (hasPipe) values.push(pipedValue);
-      try {
-        return await invokeTemplateFunctionAsync(first.name, () => functionValue(values, context));
-      } catch (error) {
-        annotateTemplateArgumentError(error, args, values);
-        throw error;
-      }
-    }
-
-    const value = await this.evaluateTermAsync(first, context, functions);
-    if (args.length === 0 && !hasPipe && typeof value !== "function") return value;
-    const values: unknown[] = [];
-    for (const term of args) values.push(await this.evaluateTermAsync(term, context, functions));
-    if (hasPipe) values.push(pipedValue);
-    if (typeof value === "function") return await (value as Callable)(values, context);
-    throw new Error("template expression has arguments after a non-function value");
-  }
-
-  private async renderInlineAsync(source: string, data: unknown, depth: number, functions: Map<string, Callable>): Promise<string> {
-    const name = `__inline_${this.inlineTemplateId++}`;
-    const nodes = parseInlineTemplate(source, functions, this.strictFunctionValidation);
-    const previousPrograms = new Map(this.programs);
-    const previousSources = new Map(this.sources);
-    const previousTemplateSourceFiles = new Map(this.templateSourceFiles);
-    this.programs.set(name, nodes);
-    this.sources.set(name, source);
-    this.registerDefinitions(nodes, name);
-    try {
-      const scope: Scope = { values: new Map([["$", data]]) };
-      const context: Context = { root: data, dot: data, scope, filename: name, depth };
-      return await this.renderNodesAsync(nodes, context, depth, functions);
-    } finally {
-      restoreTemplateMap(this.programs, previousPrograms);
-      restoreTemplateMap(this.sources, previousSources);
-      restoreTemplateMap(this.templateSourceFiles, previousTemplateSourceFiles);
-    }
-  }
-
-  private async evaluateTermAsync(term: Term, context: Context, functions: Map<string, Callable>): Promise<unknown> {
-    switch (term.kind) {
-      case "literal":
-        return evaluateLiteralValue(term);
-      case "identifier":
-        throw new Error(`function ${JSON.stringify(term.name)} requires arguments`);
-      case "path":
-        if (term.value === ".") return context.dot;
-        return this.selectPath(context.dot, term.value.slice(1).split("."), context);
-      case "variable":
-        return this.evaluateVariable(term.value, context);
-      case "pipeline":
-        return this.evaluateAsync(term.expression, context, functions);
-      case "field":
-        return selectField(await this.evaluateTermAsync(term.target, context, functions), term.name, context, this.strict);
-    }
-  }
 }
 
 const missingVariable = Symbol("missing-variable");
@@ -850,16 +812,16 @@ function createFunctionMap(lintMode: boolean): Map<string, Callable> {
     typeOf: templateTypeOf,
   }));
   add("hello", () => "Hello!");
-  add("quote", (...values) => values.map((value) => JSON.stringify(formatTemplateValue(value))).join(" "));
-  add("squote", (...values) => values.map((value) => `'${formatTemplateValue(value).replaceAll("'", "\\'")}'`).join(" "));
+  add("quote", (...values) => values.filter((value) => value !== null && value !== undefined).map((value) => JSON.stringify(sprigStringValue(value))).join(" "));
+  add("squote", (...values) => values.filter((value) => value !== null && value !== undefined).map((value) => `'${formatTemplateValue(value)}'`).join(" "));
   add("cat", (...values) => values.filter((value) => value !== null && value !== undefined).map(formatTemplateValue).join(" "));
   add("html", (...values) => escapeHtml(goSprint(values)));
   add("js", (...values) => escapeJavaScriptString(goSprint(values)));
   add("urlquery", (...values) => escapeUrlQuery(goSprint(values)));
   add("default", (fallback, value) => isEmpty(value) ? fallback : value);
   add("required", (message, value) => {
-    if (isEmpty(value) && !lintMode) throw new Error(formatTemplateValue(message));
-    return isEmpty(value) ? "" : value;
+    if ((value === null || value === undefined || value === "") && !lintMode) throw new Error(formatTemplateValue(message));
+    return value ?? "";
   });
   add("fail", (message) => {
     if (lintMode) return "";
@@ -980,7 +942,7 @@ function createFunctionMap(lintMode: boolean): Map<string, Callable> {
   add("prepend", (value, ...items) => [...items, ...requireList(value, "prepend")]);
   add("mustPrepend", (value, ...items) => [...items, ...requireList(value, "mustPrepend")]);
   add("concat", (...values) => values.flatMap((value) => requireList(value, "concat")));
-  add("reverse", (value) => requireList(value, "reverse").reverse());
+  add("reverse", (value) => [...requireList(value, "reverse")].reverse());
   add("mustReverse", (value) => requireList(value, "mustReverse").reverse());
   add("uniq", (value) => uniqueList(value, "uniq"));
   add("mustUniq", (value) => uniqueList(value, "mustUniq"));
@@ -1010,9 +972,9 @@ function createFunctionMap(lintMode: boolean): Map<string, Callable> {
   add("mustSlice", (value, ...indices) => {
     return sprigSlice(value, indices);
   });
-  add("sortAlpha", (value) => requireList(value, "sortAlpha").map(formatTemplateValue).sort(compareUtf8));
-  add("has", (needle, value) => requireList(value, "has").some((item) => deepEqual(item, needle)));
-  add("mustHas", (needle, value) => requireList(value, "mustHas").some((item) => deepEqual(item, needle)));
+  add("sortAlpha", (value) => sprigStringList(value));
+  add("has", (needle, value) => value === null || value === undefined ? false : requireList(value, "has").some((item) => deepEqual(item, needle)));
+  add("mustHas", (needle, value) => value === null || value === undefined ? false : requireList(value, "mustHas").some((item) => deepEqual(item, needle)));
   add("until", (count) => {
     const end = requireTemplateIntegerArgument(count);
     const length = checkedNonnegativeInteger(Math.abs(end), "until count");
@@ -1203,20 +1165,14 @@ function createFunctionMap(lintMode: boolean): Map<string, Callable> {
 
   add("semver", (value) => {
     const source = formatRequiredTemplateString(value);
-    const parsed = semver.parse(source);
-    if (!parsed) throw new Error(`invalid semantic version ${JSON.stringify(source)}`);
-    return {
-      Major: parsed.major,
-      Minor: parsed.minor,
-      Patch: parsed.patch,
-      Prerelease: parsed.prerelease,
-      Metadata: parsed.build,
-      Original: parsed.raw,
-    };
+    return createGoSemver(source);
   });
   add("semverCompare", (constraint, version) => {
+    const range = formatRequiredTemplateString(constraint);
+    if (!validHelmConstraint(range)) throw new Error(`improper constraint: ${JSON.stringify(range)}`);
     const normalizedVersion = parseHelmVersion(formatRequiredTemplateString(version));
-    return normalizedVersion !== undefined && semver.satisfies(normalizedVersion, formatRequiredTemplateString(constraint));
+    if (normalizedVersion === undefined) throw new Error("invalid semantic version");
+    return satisfiesHelmVersion(normalizedVersion, range);
   });
   add("now", () => new Date());
   add("toDate", (layout, value) => parseGoDate(formatRequiredTemplateString(layout), formatRequiredTemplateString(value), false));
@@ -1280,8 +1236,9 @@ export function stringifyHelmYaml(value: unknown, pretty = false, must = true): 
   try {
     const cycleType = findTemplateSerializationCycle(value);
     if (cycleType !== undefined) throw new Error(`error marshaling into JSON: json: unsupported value: encountered a cycle via ${cycleType}`);
-    return stringifyYaml(normalizeTemplateYamlValue(value === undefined ? null : value), {
-      sortMapEntries: true,
+    return stringifyYaml(normalizeTemplateYamlValue(value === undefined ? null : value, pretty), {
+      version: "1.1",
+      sortMapEntries: !pretty,
       indentSeq: pretty,
       lineWidth: 0,
     }).trimEnd();
@@ -1379,7 +1336,8 @@ function compactTomlArraySpacing(value: string): string {
   }).join("\n");
 }
 
-function normalizeTemplateYamlValue(value: unknown): unknown {
+function normalizeTemplateYamlValue(value: unknown, pretty = false): unknown {
+  if (isGoSemver(value)) return value[goSemverNormalized];
   if (value instanceof GoSprigCertificateValue) return { Cert: value.Cert, Key: value.Key };
   if (value instanceof GoStringLiteralValue) return value.toString();
   if (value instanceof GoUint8Value) return value.value;
@@ -1389,11 +1347,75 @@ function normalizeTemplateYamlValue(value: unknown): unknown {
   if (value instanceof GoDurationValue) return value.nanoseconds;
   if (value instanceof GoInt64Value) return value.value;
   if (Buffer.isBuffer(value)) return value.toString("base64");
-  if (Array.isArray(value)) return value.map(normalizeTemplateYamlValue);
+  if (Array.isArray(value)) return value.map((item) => normalizeTemplateYamlValue(item, pretty));
   if (isRecord(value)) {
-    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, normalizeTemplateYamlValue(child)]));
+    const fields = (value as GoStructSerializable)[goStructFields];
+    if (fields !== undefined) {
+      return Object.fromEntries(fields.flatMap(([sourceField, jsonField, yamlField, jsonOmitEmpty]) => {
+        if (!Object.hasOwn(value, sourceField)) return [];
+        const fieldValue = value[sourceField];
+        if (!pretty && jsonOmitEmpty && isEmpty(fieldValue)) return [];
+        return [[pretty ? yamlField : jsonField, normalizeTemplateYamlValue(fieldValue, pretty)]];
+      }));
+    }
+    return Object.fromEntries(Object.keys(value).sort(compareUtf8).map((key) => [key, normalizeTemplateYamlValue(value[key], pretty)]));
   }
   return value;
+}
+
+function createGoSemver(source: string): GoSemverValue {
+  const normalized = parseHelmVersion(source);
+  const parsed = normalized === undefined ? null : semver.parse(normalized);
+  if (!parsed) throw new Error("invalid semantic version");
+  const value = {
+    Major: parsed.major, Minor: parsed.minor, Patch: parsed.patch,
+    Prerelease: parsed.prerelease.join("."), Metadata: parsed.build.join("."), Original: source,
+    [goSemverNormalized]: parsed.version + (parsed.build.length ? `+${parsed.build.join(".")}` : ""),
+  };
+  Object.defineProperty(value, goSemverNormalized, { enumerable: false });
+  return value;
+}
+
+function isGoSemver(value: unknown): value is GoSemverValue {
+  return isRecord(value) && typeof (value as GoSemverValue)[goSemverNormalized] === "string";
+}
+
+function selectGoSemverField(value: GoSemverValue, field: string): unknown {
+  if (Object.hasOwn(value, field)) return value[field];
+  const version = value[goSemverNormalized];
+  if (field === "String") return version;
+  const comparisons: Record<string, (comparison: number) => unknown> = {
+    Compare: (comparison) => comparison, Equal: (comparison) => comparison === 0,
+    LessThan: (comparison) => comparison < 0, LessThanEqual: (comparison) => comparison <= 0,
+    GreaterThan: (comparison) => comparison > 0, GreaterThanEqual: (comparison) => comparison >= 0,
+  };
+  if (Object.hasOwn(comparisons, field)) return ((args: unknown[]) => {
+    const other = args[0];
+    if (args.length !== 1 || !isGoSemver(other)) throw new Error("expected a semantic version");
+    return comparisons[field]!(semver.compare(version, other[goSemverNormalized]));
+  }) satisfies Callable;
+  return undefined;
+}
+
+function selectGoDateField(value: Date, field: string): unknown {
+  if (!Number.isFinite(value.getTime())) return undefined;
+  const fields = getGoTimeFields(value);
+  const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const simple: Record<string, unknown> = {
+    Year: fields.year, Month: months[fields.month - 1], Day: fields.day, Weekday: weekdays[fields.weekday],
+    Hour: fields.hour, Minute: fields.minute, Second: fields.second, Nanosecond: fields.nanosecond,
+    Unix: Math.floor(value.getTime() / 1000), UnixMilli: value.getTime(),
+    IsZero: fields.year === 1 && fields.month === 1 && fields.day === 1 && fields.hour === 0 && fields.minute === 0 && fields.second === 0,
+    UTC: goDateUTC(value), Local: new Date(value.getTime()),
+    String: formatGoDate("2006-01-02 15:04:05.999999999 -0700 MST", value),
+  };
+  if (Object.hasOwn(simple, field)) return simple[field];
+  if (field === "Format") return ((args: unknown[]) => {
+    if (args.length !== 1) throw new Error("wrong number of args for Format");
+    return formatGoDate(formatRequiredTemplateString(args[0]), value);
+  }) satisfies Callable;
+  return undefined;
 }
 
 function selectField(value: unknown, field: string, context: Context, strict: boolean): unknown {
@@ -1407,6 +1429,12 @@ function selectField(value: unknown, field: string, context: Context, strict: bo
     if (strict) throw new Error(`can't evaluate field ${JSON.stringify(field)} in type sprig.certificate`);
     return undefined;
   }
+  if (value instanceof Date) {
+    const result = selectGoDateField(value, field);
+    if (result !== undefined || !strict) return result;
+    throw new Error(`can't evaluate field ${JSON.stringify(field)} in type time.Time`);
+  }
+  if (isGoSemver(value)) return selectGoSemverField(value, field);
   if (isRecord(value)) {
     if (Object.hasOwn(value, field)) return value[field];
     const method = getObjectMethod(value, field, context);
@@ -1429,7 +1457,7 @@ function getObjectMethod(value: unknown, field: string, context: Context): Calla
   if (!isRecord(value) && !Array.isArray(value)) return undefined;
   const methods = (value as Record<string, unknown>).__templateMethods;
   if (!isRecord(methods)) return undefined;
-  const method = methods[field];
+  const method = Object.hasOwn(methods, field) ? methods[field] : undefined;
   return typeof method === "function"
     ? (args, currentContext) => (method as (args: unknown[], context: Context) => unknown)(args, currentContext)
     : undefined;
@@ -1468,7 +1496,7 @@ function initializeRangeDeclaration(scope: Scope, declaration: VariableDeclarati
   }
 }
 
-function rangeEntries(value: unknown, maxRangeIterations: number, variableCount: number): Array<[unknown, unknown]> {
+function rangeEntries(value: unknown, maxRangeIterations: number, variableCount: number): Iterable<[unknown, unknown]> & { readonly length: number } {
   if (Array.isArray(value)) return value.map((item, index) => [index, item]);
   if (value instanceof Map) return [...value.entries()].sort(([left], [right]) => compareUtf8(String(left), String(right)));
   if (isRecord(value)) return Object.keys(value).sort(compareUtf8).map((key) => [key, value[key]]);
@@ -1476,17 +1504,18 @@ function rangeEntries(value: unknown, maxRangeIterations: number, variableCount:
   if (integer !== undefined) {
     if (variableCount > 1) throw new Error(`can't use ${formatTemplateValue(value)} to iterate over more than one variable`);
     if (integer <= 0n) return [];
-    if (integer > BigInt(maxRangeIterations)) throw new Error(`template range exceeds ${maxRangeIterations} iterations`);
-    const result: Array<[unknown, unknown]> = [];
-    for (let index = 0n; index < integer; index += 1n) {
-      const item = value instanceof GoInt64Value || value instanceof GoDurationValue || typeof value === "bigint"
-        ? new GoInt64Value(index)
-        : value instanceof GoUint8Value
-          ? new GoUint8Value(Number(index))
-          : new GoIntValue(index);
-      result.push([item, item]);
-    }
-    return result;
+    if (Number.isFinite(maxRangeIterations) && integer > BigInt(maxRangeIterations)) throw new Error(`template range exceeds ${maxRangeIterations} iterations`);
+    return {
+      length: Number(integer),
+      *[Symbol.iterator](): Iterator<[unknown, unknown]> {
+        for (let index = 0n; index < integer; index += 1n) {
+          const item = value instanceof GoInt64Value || value instanceof GoDurationValue || typeof value === "bigint"
+            ? new GoInt64Value(index)
+            : value instanceof GoUint8Value ? new GoUint8Value(Number(index)) : new GoIntValue(index);
+          yield [item, item];
+        }
+      },
+    };
   }
   if (value === null || value === undefined) return [];
   throw new Error(`range can't iterate over ${formatTemplateValue(value)}`);
@@ -1523,7 +1552,7 @@ function validateTemplateFunctionArity(name: string, argumentCount: number): voi
     if (argumentCount !== exactCount) throw new Error(`wrong number of args for ${name}: want ${exactCount} got ${argumentCount}`);
     return;
   }
-  const minimum = minimumTemplateFunctionArity[name];
+  const minimum = Object.hasOwn(minimumTemplateFunctionArity, name) ? minimumTemplateFunctionArity[name] : undefined;
   if (minimum !== undefined && argumentCount < minimum) {
     throw new Error(`wrong number of args for ${name}: want at least ${minimum} got ${argumentCount}`);
   }
@@ -1551,8 +1580,43 @@ function sequence(value: unknown): unknown[] {
 }
 
 function requireList(value: unknown, name: string): unknown[] {
-  if (!Array.isArray(value)) throw new Error(`${name} expects a list`);
-  return value;
+  if (value === null || value === undefined) {
+    throw new Error("runtime error: invalid memory address or nil pointer dereference");
+  }
+  if (Array.isArray(value)) return value;
+  if (Buffer.isBuffer(value)) return [...value];
+
+  const kind = templateKindOf(value);
+  const message = name === "append" || name === "mustAppend" || name === "push" || name === "mustPush"
+    ? `Cannot push on type ${kind}`
+    : name === "prepend" || name === "mustPrepend"
+      ? `Cannot prepend on type ${kind}`
+      : name === "chunk" || name === "mustChunk"
+        ? `Cannot chunk type ${kind}`
+        : name === "compact" || name === "mustCompact"
+          ? `Cannot compact on type ${kind}`
+        : name === "concat"
+          ? `Cannot concat type ${kind} as list`
+          : name === "has" || name === "mustHas"
+            ? `Cannot find has on type ${kind}`
+            : `Cannot find ${name.replace(/^must/u, "").toLowerCase()} on type ${kind}`;
+  throw new Error(message);
+}
+
+function sprigStringList(value: unknown): string[] {
+  if (Array.isArray(value) || Buffer.isBuffer(value)) {
+    return [...value]
+      .filter((item) => item !== null && item !== undefined)
+      .map(sprigStringValue)
+      .sort(compareUtf8);
+  }
+  return [sprigStringValue(value)];
+}
+
+function sprigStringValue(value: unknown): string {
+  if (value === null || value === undefined) return "<nil>";
+  if (Buffer.isBuffer(value)) return formatTemplateValue(templateStringFromBytes(value));
+  return formatTemplateValue(value);
 }
 
 function sprigSlice(value: unknown, indices: unknown[]): unknown {
@@ -2116,6 +2180,7 @@ function formatTemplateOutput(value: unknown): string {
 
 function formatTemplateValue(value: unknown): string {
   if (value === null || value === undefined) return "";
+  if (isGoSemver(value)) return value[goSemverNormalized];
   if (value instanceof GoSprigCertificateValue) return `{${value.Cert} ${value.Key}}`;
   if (value instanceof GoStringLiteralValue) return value.toString();
   if (value instanceof GoFloatValue) return value.toString();
@@ -2128,10 +2193,12 @@ function formatTemplateValue(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number") return Number.isInteger(value) ? String(value) : formatGoFloatValue(value);
   if (typeof value === "boolean" || typeof value === "bigint") return String(value);
-  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Date) return formatGoDate("2006-01-02 15:04:05.999999999 -0700 MST", value);
   if (Buffer.isBuffer(value)) return `[${[...value].join(" ")}]`;
   if (Array.isArray(value)) return `[${value.map(formatTemplateValue).join(" ")}]`;
   if (isRecord(value)) {
+    const display = (value as GoStructSerializable)[goStructDisplay];
+    if (display !== undefined) return display;
     return `map[${Object.keys(value).sort(compareUtf8).map((key) => `${key}:${formatTemplateValue(value[key])}`).join(" ")}]`;
   }
   return String(value);
@@ -2221,7 +2288,7 @@ function coerceTemplateIntegerLiteralArguments(functionName: string, terms: read
     values[0] = new GoUint32ArgumentValue(Number(BigInt.asUintN(32, integerValue)));
     return;
   }
-  const positions = templateIntegerArgumentPositions[functionName];
+  const positions = Object.hasOwn(templateIntegerArgumentPositions, functionName) ? templateIntegerArgumentPositions[functionName] : undefined;
   if (!positions) return;
   const candidatePositions = positions === "all" ? terms.map((_term, index) => index) : positions;
   for (const index of candidatePositions) {
@@ -3325,6 +3392,7 @@ function serializationChildren(value: Record<string, unknown> | unknown[]): read
 }
 
 function normalizeTemplateJsonValue(value: unknown, seen = new Map<object, unknown>()): unknown {
+  if (isGoSemver(value)) return value[goSemverNormalized];
   if (value instanceof GoSprigCertificateValue) return { Cert: value.Cert, Key: value.Key };
   if (Buffer.isBuffer(value)) return value.toString("base64");
   if (value === null || typeof value !== "object") return value;
@@ -3337,11 +3405,11 @@ function normalizeTemplateJsonValue(value: unknown, seen = new Map<object, unkno
     return copy;
   }
   if (isRecord(value)) {
-    const fields = (value as GoJsonSerializable)[goJsonFields];
+    const fields = (value as GoStructSerializable)[goStructFields];
     if (fields !== undefined) {
       const copy = Object.create(null) as Record<string, unknown>;
       seen.set(value, copy);
-      for (const [sourceField, jsonField, omitEmpty] of fields) {
+      for (const [sourceField, jsonField, , omitEmpty] of fields) {
         if (!Object.hasOwn(value, sourceField)) continue;
         const fieldValue = value[sourceField];
         if (omitEmpty && isEmpty(fieldValue)) continue;
@@ -3751,13 +3819,14 @@ function parseTemplateUrl(value: string): Record<string, string> {
     const parsedPath = hasAuthority || scheme !== "" ? parsed.pathname : rawPath;
     urlPath = decodeUrlPart(parsedPath);
   }
-  const host = hasAuthority ? parsed.host : "";
+  const authority = hasAuthority ? /^\/\/([^/?#]*)/u.exec(remainder)?.[1] ?? "" : "";
+  const host = authority.slice(authority.lastIndexOf("@") + 1).replaceAll("%25", "%");
   let userInfo = "";
   if (parsed.username !== "") userInfo = parsed.username;
   if (parsed.password !== "") userInfo += `:${parsed.password}`;
-  const hostname = parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
-    ? parsed.hostname.slice(1, -1)
-    : parsed.hostname;
+  const hostname = host.startsWith("[")
+    ? host.slice(1, host.indexOf("]"))
+    : host.replace(/:\d*$/u, "");
   return {
     scheme,
     host,

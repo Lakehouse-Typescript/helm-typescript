@@ -1119,7 +1119,7 @@ data:
     await mkdir(path.join(crdChartPath, "templates"), { recursive: true });
     await writeFile(path.join(crdChartPath, "Chart.yaml"), "apiVersion: v2\nname: crdsample\nversion: 1.0.0\n");
     await writeFile(path.join(crdChartPath, "crds", "sample.yaml"), "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: samples.example.io\nspec:\n  group: example.io\n  scope: Namespaced\n  names:\n    plural: samples\n    singular: sample\n    kind: Sample\n  versions:\n  - name: v1\n    served: true\n    storage: true\n    schema:\n      openAPIV3Schema:\n        type: object\n");
-    await writeFile(path.join(crdChartPath, "templates", "resource.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: crd-resource\ndata:\n  ready: yes\n");
+    await writeFile(path.join(crdChartPath, "templates", "resource.yaml"), 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: crd-resource\ndata:\n  ready: "yes"\n');
     const crdResult = await installChart(await loadChart(crdChartPath), {
       releaseName: "crdsample",
       namespace: "demo",

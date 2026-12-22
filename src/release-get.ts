@@ -1,3 +1,4 @@
+import { isRecord } from "./record.js";
 import { Scalar, stringify as stringifyYaml } from "yaml";
 import { coalesceChartValues } from "./render.js";
 import type { ChartDependency, ChartMetadata, HelmChart } from "./chart.js";
@@ -281,8 +282,4 @@ function asHelmChart(chart: HelmStoredReleaseChart): HelmChart {
     files: [],
     raw: new Map(),
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

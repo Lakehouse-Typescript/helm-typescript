@@ -37,22 +37,24 @@ export async function extractChartArchive(
   source: string | Buffer,
   destination: string,
   limits: ArchiveLimits,
-  modeForFile: (fileName: string) => number = () => 0o644,
+  modeForFile: (fileName: string, archiveMode: number) => number = () => 0o644,
 ): Promise<void> {
   const root = path.resolve(destination);
   const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
   await mkdir(root, { recursive: true });
   const fileNames = new Set<string>();
-  await processChartArchive(source, limits, async (fileName, size, _modTime, _modTimeNanoseconds, reader) => {
+  await processChartArchive(source, limits, async (fileName, size, _modTime, _modTimeNanoseconds, reader, archiveMode) => {
     const filePath = path.resolve(root, ...fileName.split("/"));
     if (filePath !== root && !filePath.startsWith(rootPrefix)) {
       throw new Error(`chart archive contains an unsafe path ${JSON.stringify(fileName)}`);
     }
 
     await mkdir(path.dirname(filePath), { recursive: true });
-    const output = await open(filePath, "w", modeForFile(fileName));
+    const mode = modeForFile(fileName, archiveMode) & 0o777;
+    const output = await open(filePath, "w", mode);
     try {
       await reader.copyExact(size, async (chunk) => writeFileHandle(output, chunk));
+      await output.chmod(mode);
     } finally {
       await output.close();
     }
@@ -67,6 +69,7 @@ type ArchiveFileHandler = (
   modTime: Date,
   modTimeNanoseconds: bigint,
   reader: AsyncByteReader,
+  mode: number,
 ) => Promise<void>;
 
 async function processChartArchive(source: string | Buffer, limits: ArchiveLimits, handleFile: ArchiveFileHandler): Promise<void> {
@@ -85,7 +88,9 @@ async function processChartArchive(source: string | Buffer, limits: ArchiveLimit
       const header = await reader.readExact(512, true);
       if (header === null) break;
       if (header.every((byte) => byte === 0)) {
-        await reader.drainZeroPadding();
+        const second = await reader.readExact(512, true);
+        if (second && !second.every((byte) => byte === 0)) throw new Error("chart archive contains an invalid end marker");
+        await reader.drainAfterEndMarker();
         break;
       }
 
@@ -99,7 +104,7 @@ async function processChartArchive(source: string | Buffer, limits: ArchiveLimit
       const headerSize = parseOctal(header.subarray(124, 136), "tar entry size");
       const type = header[156] === 0 ? "0" : String.fromCharCode(header[156] ?? 0);
 
-      if (type === "x" || type === "g" || type === "L") {
+      if (type === "x" || type === "g" || type === "L" || type === "K") {
         if (headerSize > 1024 * 1024) throw new Error("chart archive metadata exceeds the 1 MiB limit");
         const metadata = await reader.readExact(headerSize);
         await reader.skipExact(paddingSize(headerSize));
@@ -140,9 +145,10 @@ async function processChartArchive(source: string | Buffer, limits: ArchiveLimit
         await reader.skipExact(headerSize + paddingSize(headerSize));
         continue;
       }
-      if (type !== "0" && type !== "7") {
+      if (type !== "0" && type !== "7" && type !== "1" && type !== "2") {
         throw new Error(`chart archive contains unsupported tar entry type ${JSON.stringify(type)}`);
       }
+      if ((type === "1" || type === "2") && size !== 0) throw new Error("chart archive contains an invalid link entry");
 
       const fileName = normalizeArchivePath(entryName);
       if (fileName === null) {
@@ -152,7 +158,8 @@ async function processChartArchive(source: string | Buffer, limits: ArchiveLimit
       budget.bytesRead += size;
       if (budget.bytesRead > budget.maxBytes) throw new Error(`chart exceeds the ${budget.maxBytes}-byte size limit`);
 
-      await handleFile(fileName, size, modTime, modTimeNanoseconds, reader);
+      const mode = parseOctal(header.subarray(100, 108), "tar entry mode") & 0o777;
+      await handleFile(fileName, size, modTime, modTimeNanoseconds, reader, mode);
       await reader.skipExact(paddingSize(size));
     }
   } catch (error) {
@@ -347,10 +354,7 @@ class AsyncByteReader {
     }
   }
 
-  async drainZeroPadding(): Promise<void> {
-    if (this.hasNonZeroBufferedBytes()) {
-      throw new Error("chart archive contains data after its end marker");
-    }
+  async drainAfterEndMarker(): Promise<void> {
     this.chunks = [];
     this.chunkIndex = 0;
     this.chunkOffset = 0;
@@ -365,7 +369,6 @@ class AsyncByteReader {
       const chunk = Buffer.from(next.value);
       this.bytesRead += chunk.length;
       if (this.bytesRead > this.maximumBytes) throw new Error("chart archive exceeds the decompressed size limit");
-      if (chunk.some((byte) => byte !== 0)) throw new Error("chart archive contains data after its end marker");
     }
   }
 
@@ -400,11 +403,4 @@ class AsyncByteReader {
     }
   }
 
-  private hasNonZeroBufferedBytes(): boolean {
-    for (let index = this.chunkIndex; index < this.chunks.length; index += 1) {
-      const chunk = this.chunks[index];
-      if (chunk?.subarray(index === this.chunkIndex ? this.chunkOffset : 0).some((byte) => byte !== 0)) return true;
-    }
-    return false;
-  }
 }

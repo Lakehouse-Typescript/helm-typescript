@@ -1,3 +1,5 @@
+import { isRecord } from "./record.js";
+import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
 import { KubernetesObjectApi, VersionApi } from "@kubernetes/client-node";
 import { Scalar, parseAllDocuments, stringify as stringifyYaml } from "yaml";
 import { compareUtf8 } from "./string-order.js";
@@ -37,7 +39,7 @@ export async function getReleaseStatus(
   await getKubernetesServerVersion(versionApi, kubeConfig);
 
   const release = await getRelease(options, storage);
-  const objectApi = KubernetesObjectApi.makeApiClient(kubeConfig);
+  const objectApi = HelmKubernetesObjectApi.makeApiClient(kubeConfig);
   const tableResources = options.output === undefined || options.output === "table";
   let rawResourceResponse: unknown;
   installHelmKubeTransport(objectApi, {
@@ -357,8 +359,4 @@ function humanDurationSince(value: unknown): string {
   const years = Math.trunc(hours / 24 / 365);
   const days = Math.trunc(hours / 24) % 365;
   return days === 0 ? `${years}y` : `${years}y${days}d`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

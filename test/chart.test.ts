@@ -183,11 +183,15 @@ test("applies .helmignore rules and rejects unsupported recursive glob syntax", 
   });
 });
 
-test("rejects symlinks and file count or byte budget overruns", async () => {
+test("follows chart symlinks while enforcing cycle and size limits", async () => {
   await withChart(async (directory) => {
     await symlink(path.join(directory, "Chart.yaml"), path.join(directory, "templates", "link.yaml"));
-    await assert.rejects(loadChart(directory), /symbolic link/);
+    const chart = await loadChart(directory, { onWarning: () => {} });
+    assert.deepEqual(chart.raw.get("templates/link.yaml"), chart.raw.get("Chart.yaml"));
     await rm(path.join(directory, "templates", "link.yaml"));
+    await symlink(directory, path.join(directory, "templates", "cycle"));
+    await assert.rejects(loadChart(directory, { onWarning: () => {} }), /symbolic link cycle/);
+    await rm(path.join(directory, "templates", "cycle"));
     await assert.rejects(loadChart(directory, { maxFiles: 1 }), /more than 1 files/);
     await assert.rejects(loadChart(directory, { maxBytes: 1 }), /size limit/);
   });

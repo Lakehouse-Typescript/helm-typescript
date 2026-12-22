@@ -4,6 +4,18 @@ export function mergeChartValues(defaults: Values, overrides: Values = {}): Valu
   return mergeMaps(defaults, overrides);
 }
 
+export function mergeUserValues(previous: Values, overrides: Values): Values {
+  const result = structuredClone(previous);
+  for (const [key, value] of Object.entries(overrides)) {
+    const existing = result[key];
+    Object.defineProperty(result, key, {
+      value: isValues(existing) && isValues(value) ? mergeUserValues(existing, value) : structuredClone(value),
+      writable: true, enumerable: true, configurable: true,
+    });
+  }
+  return result;
+}
+
 function mergeMaps(defaults: Values, overrides: Values): Values {
   const result: Values = {};
 

@@ -1,4 +1,5 @@
-import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { isRecord } from "./record.js";
+import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readChartArchive, type ArchiveBudget } from "./archive.js";
 import { parseHelmVersion } from "./helm-version.js";
@@ -94,8 +95,7 @@ export interface LoadChartOptions {
 
 export async function loadChart(directory: string, options: LoadChartOptions = {}): Promise<HelmChart> {
   const root = path.resolve(directory);
-  const rootStats = await lstat(root);
-  if (rootStats.isSymbolicLink()) throw new Error(`chart path ${root} must not be a symbolic link`);
+  const rootStats = await stat(root);
 
   const maxBytes = options.maxBytes ?? MAX_CHART_BYTES;
   const maxFiles = options.maxFiles ?? MAX_CHART_FILES;
@@ -136,16 +136,20 @@ export async function loadChart(directory: string, options: LoadChartOptions = {
   }
   rules.push(...parseIgnoreRules("templates/.?*"));
 
-  async function visit(directoryPath: string): Promise<void> {
+  async function visit(directoryPath: string, ancestors: ReadonlySet<string>): Promise<void> {
+    const resolved = await realpath(directoryPath);
+    if (ancestors.has(resolved)) throw new Error(`chart contains a symbolic link cycle at ${directoryPath}`);
+    const nextAncestors = new Set([...ancestors, resolved]);
     const entries = await readdir(directoryPath, { withFileTypes: true });
     entries.sort((left, right) => compareUtf8(left.name, right.name));
 
     for (const entry of entries) {
       const absolutePath = path.join(directoryPath, entry.name);
       const name = path.relative(rootRealPath, absolutePath).split(path.sep).join("/");
-      const fileStats = await lstat(absolutePath, { bigint: true });
+      let fileStats = await lstat(absolutePath, { bigint: true });
       if (fileStats.isSymbolicLink()) {
-        throw new Error(`chart contains unsupported symbolic link ${name}`);
+        onWarning(`found symbolic link in chart: ${name}\n`);
+        fileStats = await stat(absolutePath, { bigint: true });
       }
 
       if (isIgnored(name, fileStats.isDirectory(), rules)) {
@@ -154,7 +158,7 @@ export async function loadChart(directory: string, options: LoadChartOptions = {
       }
 
       if (fileStats.isDirectory()) {
-        await visit(absolutePath);
+        await visit(absolutePath, nextAncestors);
         continue;
       }
       if (!fileStats.isFile()) {
@@ -173,7 +177,7 @@ export async function loadChart(directory: string, options: LoadChartOptions = {
     }
   }
 
-  await visit(rootRealPath);
+  await visit(rootRealPath, new Set());
   return assembleChart(rootRealPath, raw, rawModTimes, rawModTimesNanoseconds, budget, 0, validateMetadata, onWarning);
 }
 
@@ -203,6 +207,7 @@ async function assembleChart(
   if (!metadata.apiVersion) metadata.apiVersion = "v1";
   if (typeof metadata.version === "number" || typeof metadata.version === "boolean") metadata.version = String(metadata.version);
   else if (metadata.version === null) metadata.version = "";
+  if (typeof metadata.appVersion === "number" || typeof metadata.appVersion === "boolean") metadata.appVersion = String(metadata.appVersion);
 
   let lock: ChartLock | undefined;
   const legacyDependencyFiles = new Set<string>();
@@ -528,9 +533,6 @@ function sanitizeChartMetadataStrings(metadata: ChartMetadata): void {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function chartLoadError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);

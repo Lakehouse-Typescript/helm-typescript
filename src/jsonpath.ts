@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer";
+import { compareUtf8 } from "./string-order.js";
 
 type Selector =
   | { readonly kind: "field"; readonly key: string }
@@ -186,6 +187,7 @@ function parseExpression(source: string): JsonPathExpression {
     while (/\s/u.test(expression[cursor] ?? "")) cursor += 1;
     if (cursor >= expression.length) break;
     if (expression.startsWith("..", cursor)) {
+      if (selectors.at(-1)?.kind === "recursive") throw new Error("invalid multiple recursive descent");
       selectors.push({ kind: "recursive" });
       cursor += 2;
       if (isFieldCharacter(expression[cursor])) {
@@ -627,7 +629,7 @@ function formatJsonPathValue(value: unknown): Buffer {
 function sortJsonObject(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortJsonObject);
   if (!isRecord(value)) return value;
-  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortJsonObject(value[key])]));
+  return Object.fromEntries(Object.keys(value).sort(compareUtf8).map((key) => [key, sortJsonObject(value[key])]));
 }
 
 function deepEqual(left: unknown, right: unknown): boolean {

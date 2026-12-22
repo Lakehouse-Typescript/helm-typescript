@@ -1,5 +1,7 @@
+import { isRecord } from "./record.js";
+import { parseHelmYamlDocuments, yamlDocumentValue } from "./yaml.js";
+import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
 import { CoreV1Api, KubernetesObjectApi, VersionApi } from "@kubernetes/client-node";
-import { parseAllDocuments } from "yaml";
 import { getHelmEnvironment } from "./environment.js";
 import { formatReleaseStatus } from "./release-status.js";
 import { deleteReleaseHookResources, executeReleaseHookEvent, type InstallChartOptions } from "./release-install.js";
@@ -41,7 +43,7 @@ export async function runReleaseTests(
   const versionApi = kubeConfig.makeApiClient(VersionApi);
   installHelmKubeTransport(versionApi, { groups, ...getHelmKubeRateLimitOptions(options) });
   await getKubernetesServerVersion(versionApi, kubeConfig);
-  const objectApi = KubernetesObjectApi.makeApiClient(kubeConfig);
+  const objectApi = HelmKubernetesObjectApi.makeApiClient(kubeConfig);
   installHelmKubeTransport(objectApi, { groups, ...getHelmKubeRateLimitOptions(options) });
 
   const releases = (await storage.list(scopedOptions))
@@ -79,6 +81,8 @@ export async function runReleaseTests(
 
 function hookOptions(options: ReleaseTestOptions, serverSideApply: boolean): InstallChartOptions {
   return {
+    ...(options.onHookLog === undefined ? {} : { onHookLog: options.onHookLog }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
     ...(options.namespace === undefined ? {} : { namespace: options.namespace }),
     ...(options.kubeConfig === undefined ? {} : { kubeConfig: options.kubeConfig }),
     ...(options.kubeContext === undefined ? {} : { kubeContext: options.kubeContext }),
@@ -135,9 +139,9 @@ function isSelectedTestHook(hook: Readonly<Record<string, unknown>>, options: Re
 }
 
 function parseHookResources(manifest: string): Record<string, unknown>[] {
-  return parseAllDocuments(manifest).flatMap((document) => {
+  return parseHelmYamlDocuments(manifest).flatMap((document) => {
     if (document.errors.length > 0) throw document.errors[0];
-    const value = document.toJSON();
+    const value = yamlDocumentValue(document);
     return isRecord(value) ? [value] : [];
   });
 }
@@ -166,8 +170,4 @@ function validateReleaseName(name: string): void {
   if (name.length > 53 || !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/u.test(name)) {
     throw new Error(`releaseTest: Release name is invalid: ${name}`);
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

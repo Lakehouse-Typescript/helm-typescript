@@ -1,5 +1,6 @@
+import { isRecord } from "./record.js";
 import { writeSync } from "node:fs";
-import { lstat, mkdir, open, rm, stat } from "node:fs/promises";
+import { mkdir, open, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Scalar, stringify as stringifyYaml } from "yaml";
 import { loadChart, type ChartMetadata, type HelmChart } from "./chart.js";
@@ -20,8 +21,8 @@ export interface PackageChartOptions {
 export async function packageChart(chartDirectory: string, options: PackageChartOptions = {}): Promise<string> {
   const sourceDateEpoch = normalizeSourceDateEpoch(options.sourceDateEpoch ?? readSourceDateEpoch());
   const chartPath = path.resolve(chartDirectory);
-  const chartStats = await lstat(chartPath);
-  if (chartStats.isSymbolicLink() || !chartStats.isDirectory()) {
+  const chartStats = await stat(chartPath);
+  if (!chartStats.isDirectory()) {
     throw new Error(`chart path ${chartPath} must be a directory`);
   }
 
@@ -234,9 +235,6 @@ function quoteTimestamp(value: string): Scalar {
   return scalar;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 export function createHelmTarball(files: readonly HelmTarFile[]): Buffer {
   return gzipWithHelmHeader(writeTar(files));
@@ -443,4 +441,3 @@ function paxRecord(key: string, value: string): Buffer {
     length = actualLength;
   }
 }
-

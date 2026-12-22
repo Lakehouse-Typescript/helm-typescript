@@ -1,0 +1,4 @@
+apiVersion: v2
+name: compat
+version: 1.2.3
+appVersion: "2.0"

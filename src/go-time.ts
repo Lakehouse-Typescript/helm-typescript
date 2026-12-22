@@ -23,6 +23,21 @@ const monthsLong = ["January", "February", "March", "April", "May", "June", "Jul
 const weekdaysShort = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const weekdaysLong = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const parsedSubmillisecondNanoseconds = new WeakMap<Date, number>();
+const parsedTimeOffsets = new WeakMap<Date, number>();
+
+export function getGoTimeFields(date: Date): TimeFields {
+  const offset = parsedTimeOffsets.get(date);
+  if (offset === undefined) return getTimeFields(date);
+  const fields = getTimeFields(new Date(date.getTime() + offset * 60_000), "UTC");
+  return { ...fields, nanosecond: fields.nanosecond + (parsedSubmillisecondNanoseconds.get(date) ?? 0), offsetMinutes: offset, zoneName: offset === 0 ? "UTC" : "" };
+}
+
+export function goDateUTC(date: Date): Date {
+  const result = new Date(date.getTime());
+  parsedTimeOffsets.set(result, 0);
+  parsedSubmillisecondNanoseconds.set(result, parsedSubmillisecondNanoseconds.get(date) ?? 0);
+  return result;
+}
 
 function tokenizeLayout(layout: string): LayoutPart[] {
   const parts: LayoutPart[] = [];
@@ -211,7 +226,7 @@ function makeDate(value: unknown): Date {
 export function formatGoDate(layout: string, value: unknown, zone?: string): string {
   const date = makeDate(value);
   if (!Number.isFinite(date.getTime())) return "";
-  const fields = getTimeFields(date, resolveTimeZone(zone));
+  const fields = zone === undefined ? getGoTimeFields(date) : getTimeFields(date, resolveTimeZone(zone));
   return tokenizeLayout(layout).map((part) => {
     if (part.kind === "literal") return part.text;
     const fractionLength = part.text.match(/[09]+$/u)?.[0]?.length ?? 0;
@@ -227,6 +242,8 @@ export function addGoDateDuration(date: Date, durationMilliseconds: number): Dat
   const remainderNanoseconds = combinedNanoseconds - millisecondCarry * 1_000_000;
   const result = new Date(date.getTime() + wholeMilliseconds + millisecondCarry);
   parsedSubmillisecondNanoseconds.set(result, remainderNanoseconds);
+  const offset = parsedTimeOffsets.get(date);
+  if (offset !== undefined) parsedTimeOffsets.set(result, offset);
   return result;
 }
 
@@ -343,6 +360,8 @@ export function parseGoDate(layout: string, value: string, must: boolean): Date 
     date = createLocalDate(year, month, day, hour, minute, second, millisecond);
   }
   parsedSubmillisecondNanoseconds.set(date, nanosecond % 1_000_000);
+  if (numericOffset !== undefined) parsedTimeOffsets.set(date, numericOffset);
+  else if (zoneAbbreviation !== undefined && abbreviationOffset !== undefined) parsedTimeOffsets.set(date, abbreviationOffset);
   return date;
 }
 

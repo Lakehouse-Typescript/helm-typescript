@@ -1,7 +1,9 @@
+import { isRecord } from "./record.js";
+import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
 import { KubernetesObjectApi, VersionApi } from "@kubernetes/client-node";
 import type { HelmChart } from "./chart.js";
 import { getHelmEnvironment } from "./environment.js";
-import { coalesceChartValues, formatRenderedChart, getRenderedChartNotes, renderChart, renderChartAsync } from "./render.js";
+import { coalesceChartValues, getRenderedChartNotes, renderChart, renderChartAsync } from "./render.js";
 import { formatHelmReleaseOutput } from "./release-status.js";
 import { validateChartSchemas } from "./schema.js";
 import type { HelmPostRenderer } from "./plugins.js";
@@ -17,7 +19,7 @@ import {
   parseResources,
   readResource,
   resolveHelmWaitStrategy,
-  renderHooks,
+  postRenderReleaseChart,
   toReleaseChart,
   validateReleaseName,
   waitForResources,
@@ -40,7 +42,8 @@ import {
   type HelmStoredReleaseHook,
   type WritableReleaseStorage,
 } from "./release-storage.js";
-import { mergeChartValues } from "./values.js";
+import { mergeUserValues } from "./values.js";
+import { withoutReleaseSignal } from "./release-signals.js";
 import type { Values } from "./yaml.js";
 
 export interface UpgradeChartOptions extends Omit<InstallChartOptions, "releaseName" | "serverSideApply"> {
@@ -67,6 +70,7 @@ export async function upgradeRelease(
   options: UpgradeChartOptions,
   storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
 ): Promise<UpgradeChartResult> {
+  options.signal?.throwIfAborted();
   if (chart.metadata.type && chart.metadata.type !== "application") throw new Error(`${chart.metadata.type} charts are not installable`);
   const missingDependencies = findMissingDependencies(chart);
   if (missingDependencies.length > 0) {
@@ -86,13 +90,13 @@ export async function upgradeRelease(
   });
   let objectApi: KubernetesObjectApi | undefined;
   if (dryRun !== "client") {
-    objectApi = KubernetesObjectApi.makeApiClient(kubeConfig);
+    objectApi = HelmKubernetesObjectApi.makeApiClient(kubeConfig);
     installHelmKubeTransport(objectApi, { groups: getHelmKubeGroups(options), ...getHelmKubeRateLimitOptions(options) });
   }
   const clusterKubeVersion = reachableKubeVersion;
   validateReleaseName(releaseName);
   validateLabels(options.labels ?? {});
-  const historyMax = options.historyMax ?? 10;
+  const historyMax = options.historyMax ?? Number(getHelmEnvironment(options).HELM_MAX_HISTORY ?? "10");
   if (!Number.isSafeInteger(historyMax) || historyMax < 0) throw new Error("history maximum must be a non-negative integer");
   if (options.hideSecret && dryRun === "none") throw new Error("hiding Kubernetes secrets requires a dry-run mode");
   const matchingReleases = (await storage.list({ ...options, namespace }))
@@ -115,10 +119,10 @@ export async function upgradeRelease(
   } else if (options.reuseValues) {
     const oldChart = currentRelease.chart as unknown as HelmChart | undefined;
     const oldValues = oldChart ? coalesceChartValues(oldChart, currentRelease.config ?? {}) : currentRelease.config ?? {};
-    values = mergeChartValues(currentRelease.config ?? {}, suppliedValues);
+    values = mergeUserValues(currentRelease.config ?? {}, suppliedValues);
     renderChartInput = { ...chart, values: oldValues };
   } else if (options.resetThenReuseValues) {
-    values = mergeChartValues(currentRelease.config ?? {}, suppliedValues);
+    values = mergeUserValues(currentRelease.config ?? {}, suppliedValues);
   } else if (Object.keys(suppliedValues).length === 0 && Object.keys(currentRelease.config ?? {}).length > 0) {
     values = structuredClone(currentRelease.config ?? {});
   }
@@ -143,12 +147,9 @@ export async function upgradeRelease(
     ...(options.enableDNS ? { enableDNS: true } : {}),
     ...(objectApi ? { lookup: createKubernetesLookup(objectApi) } : {}),
   });
-  let renderedManifest = formatRenderedChart(rendered, { skipHooks: true, skipTests: true, releaseManifest: true });
-  if (options.postRenderer) {
-    renderedManifest = (await options.postRenderer.run(Buffer.from(renderedManifest, "utf8"))).toString("utf8");
-  }
+  const { manifest: renderedManifest, hooks: renderedHooks } = await postRenderReleaseChart(rendered, options.postRenderer);
   const manifest = options.hideSecret ? hideSecretDocuments(renderedManifest) : renderedManifest;
-  const hooks = renderHooks(rendered).map((hook) => options.hideSecret && typeof hook.manifest === "string"
+  const hooks = renderedHooks.map((hook) => options.hideSecret && typeof hook.manifest === "string"
     ? { ...hook, manifest: hideSecretDocuments(hook.manifest) }
     : hook);
   const notes = getRenderedChartNotes(rendered, renderChartInput.metadata.name, options.renderSubchartNotes);
@@ -182,6 +183,7 @@ export async function upgradeRelease(
   const previousResources = parseResources(currentRelease.manifest ?? "");
   const targetResources = parseResources(manifest).map((resource) => withReleaseMetadata(resource, releaseName, namespace));
   const previousKeys = new Set(previousResources.map((resource) => releaseResourceKey(resource, namespace)));
+  const previousByKey = new Map(previousResources.map((resource) => [releaseResourceKey(resource, namespace), resource]));
   const targetKeys = new Set(targetResources.map((resource) => releaseResourceKey(resource, namespace)));
   const serverDryRun = dryRun === "server";
 
@@ -194,7 +196,7 @@ export async function upgradeRelease(
       if (existing && !previousKeys.has(releaseResourceKey(resource, namespace)) && !options.takeOwnership) {
         checkOwnership(existing, releaseName, namespace);
       }
-      if (serverDryRun) await applyUpgradeResource(objectApi, resource, options, serverSideApply, true, existing);
+      if (serverDryRun) await applyUpgradeResource(objectApi, resource, options, serverSideApply, true, existing, previousByKey.get(releaseResourceKey(resource, namespace)));
     }
   }
   if (dryRun !== "none") {
@@ -217,13 +219,13 @@ export async function upgradeRelease(
           checkOwnership(existing, releaseName, namespace);
         }
         if (!existing) createdResources.push(resource);
-        await applyUpgradeResource(objectApi, resource, options, serverSideApply, false, existing);
+        await applyUpgradeResource(objectApi, resource, options, serverSideApply, false, existing, previousByKey.get(releaseResourceKey(resource, namespace)));
       }
       for (const resource of previousResources) {
         if (targetKeys.has(releaseResourceKey(resource, namespace))) continue;
         const existing = await readResource(objectApi, resource);
         if (!existing || releaseResourceHasKeepPolicy(existing)) continue;
-        await objectApi.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, false, "Background");
+        await objectApi.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, undefined, "Background");
       }
       if (options.wait !== undefined || options.rollbackOnFailure) {
         await waitForResources(
@@ -234,6 +236,7 @@ export async function upgradeRelease(
           resolveHelmWaitStrategy(options.wait, options.rollbackOnFailure),
           kubeConfig,
           getHelmKubeRequestRateLimiter(options),
+          options.signal,
         );
       }
       if (!options.disableHooks) {
@@ -259,7 +262,7 @@ export async function upgradeRelease(
         description: `Upgrade "${releaseName}" failed: ${errorMessage(error)}`,
       };
       try {
-        await storage.update(failedRecord, { ...options, namespace });
+        await storage.update(failedRecord, { ...withoutReleaseSignal(options), namespace });
       } catch {
         // Preserve the upgrade error when release status cannot be updated.
       }
@@ -267,13 +270,13 @@ export async function upgradeRelease(
     if (objectApi && options.cleanupOnFail) {
       for (const resource of createdResources) {
         try {
-          await objectApi.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, false, "Background");
+          await objectApi.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, undefined, "Background");
         } catch {
           // Keep the upgrade error as the primary failure.
         }
       }
     }
-    if (options.rollbackOnFailure) {
+    if (options.rollbackOnFailure && !options.signal?.aborted) {
       const previousSuccessfulRelease = matchingReleases
         .filter((release) => release.status === "deployed" || release.status === "superseded")
         .sort((left, right) => right.revision - left.revision)[0];
@@ -360,7 +363,10 @@ function formatUpgradeOutput(
 
 export function releaseResourceKey(resource: Record<string, unknown>, defaultNamespace: string): string {
   const metadata = isRecord(resource.metadata) ? resource.metadata : {};
-  return `${String(resource.apiVersion ?? "v1")}/${String(resource.kind ?? "")}/${String(metadata.namespace ?? defaultNamespace)}/${String(metadata.name ?? "")}`;
+  const apiVersion = String(resource.apiVersion ?? "v1");
+  const separator = apiVersion.indexOf("/");
+  const group = separator < 0 ? "" : apiVersion.slice(0, separator);
+  return `${group}/${String(resource.kind ?? "")}/${String(metadata.namespace ?? defaultNamespace)}/${String(metadata.name ?? "")}`;
 }
 
 async function applyUpgradeResource(
@@ -370,8 +376,9 @@ async function applyUpgradeResource(
   serverSideApply: boolean,
   dryRun: boolean,
   existing?: Record<string, unknown>,
+  previous?: Record<string, unknown>,
 ): Promise<void> {
-  await applyResource(api, resource, { ...options, serverSideApply }, dryRun, existing);
+  await applyResource(api, resource, { ...options, serverSideApply }, dryRun, existing, previous);
 }
 
 export function releaseResourceHasKeepPolicy(resource: Record<string, unknown>): boolean {
@@ -433,9 +440,6 @@ function isHook(value: unknown): value is HelmStoredReleaseHook {
     typeof (value as Record<string, unknown>).path === "string" && typeof (value as Record<string, unknown>).manifest === "string";
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

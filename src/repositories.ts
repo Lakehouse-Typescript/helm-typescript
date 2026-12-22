@@ -1,8 +1,8 @@
+import { isRecord } from "./record.js";
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { request as httpRequest, STATUS_CODES, type IncomingMessage } from "node:http";
-import { request as httpsRequest } from "node:https";
-import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { STATUS_CODES, type IncomingMessage } from "node:http";
+import { mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Scalar, stringify as stringifyYaml } from "yaml";
 import semver from "semver";
@@ -12,7 +12,7 @@ import { parseYamlDocument } from "./yaml.js";
 import { helmCacheHome, helmConfigHome } from "./helm-paths.js";
 import { invokePluginGetter } from "./plugin-getter.js";
 import type { PluginDirectoryOptions } from "./plugins.js";
-import { readBoundedResponseBody } from "./response-body.js";
+import { requestBounded } from "./http-request.js";
 import { compareUtf8 } from "./string-order.js";
 
 const MAX_HTTP_RESPONSE_BYTES = 1024 * 1024 * 1024;
@@ -144,9 +144,17 @@ export async function addChartRepository(
   const index = parseRepositoryIndex(indexBytes, normalizedUrl, options);
   await saveRepositoryIndexCache(index, indexBytes, name, options);
 
-  const repositories = config.repositories.filter((entry) => entry.name !== name);
-  repositories.push(repository);
-  await writeRepositoryFile(options.repositoryConfig, { ...config, repositories });
+  await withRepositoryLock(options.repositoryConfig, async () => {
+    const latest = await loadRepositoryFile(options.repositoryConfig);
+    const current = latest.repositories.find((entry) => entry.name === name);
+    if (current && !options.forceUpdate) {
+      if (sameRepository(current, repository)) return;
+      throw new Error(`repository name (${name}) already exists, please specify a different name`);
+    }
+    const repositories = latest.repositories.filter((entry) => entry.name !== name);
+    repositories.push(repository);
+    await writeRepositoryFile(options.repositoryConfig, { ...latest, repositories });
+  });
   options.onMessage?.(`${JSON.stringify(name)} has been added to your repositories\n`);
 }
 
@@ -183,15 +191,39 @@ export async function removeChartRepositories(
   options: RepositoryOperationOptions = {},
 ): Promise<void> {
   if (names.length === 0) throw new Error("at least one repository name is required");
-  const config = await loadRepositoryFile(options.repositoryConfig);
-  if (config.repositories.length === 0) throw new Error("no repositories configured");
-  let remaining = [...config.repositories];
   for (const name of names) {
-    if (!remaining.some((repository) => repository.name === name)) throw new Error(`no repo named ${JSON.stringify(name)} found`);
-    remaining = remaining.filter((repository) => repository.name !== name);
-    await writeRepositoryFile(options.repositoryConfig, { ...config, repositories: remaining });
+    await withRepositoryLock(options.repositoryConfig, async () => {
+      const config = await loadRepositoryFile(options.repositoryConfig);
+      if (config.repositories.length === 0) throw new Error("no repositories configured");
+      if (!config.repositories.some((repository) => repository.name === name)) throw new Error(`no repo named ${JSON.stringify(name)} found`);
+      await writeRepositoryFile(options.repositoryConfig, { ...config, repositories: config.repositories.filter((repository) => repository.name !== name) });
+    });
     await removeRepositoryCache(name, options.repositoryCache);
     options.onMessage?.(`${JSON.stringify(name)} has been removed from your repositories\n`);
+  }
+}
+
+async function withRepositoryLock<T>(configPath: string | undefined, action: () => Promise<T>): Promise<T> {
+  const destination = configPath ?? defaultRepositoryConfigPath();
+  const lockPath = `${destination}.lock`;
+  await mkdir(path.dirname(destination), { recursive: true });
+  const deadline = Date.now() + 15_000;
+  let lock: Awaited<ReturnType<typeof open>>;
+  while (true) {
+    try {
+      lock = await open(lockPath, "wx", 0o600);
+      break;
+    } catch (error) {
+      if (typeof error !== "object" || error === null || !("code" in error) || error.code !== "EEXIST") throw error;
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for repository configuration lock ${lockPath}`, { cause: error });
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  try {
+    return await action();
+  } finally {
+    await lock.close();
+    await rm(lockPath, { force: true });
   }
 }
 
@@ -331,67 +363,54 @@ export async function downloadRepositoryContent(
   }
   let credentialOrigin: string;
   try {
-    credentialOrigin = new URL(repository.url).origin;
+    credentialOrigin = repository.pass_credentials_all ? original.origin : new URL(repository.url).origin;
   } catch {
     credentialOrigin = original.origin;
   }
-  return requestRepositoryUrl(url, repository, timeoutMs, maxBytes, 0, credentialOrigin);
+  const signal = timeoutMs > 0 ? AbortSignal.timeout(Math.min(timeoutMs, 2_147_483_647)) : undefined;
+  try {
+    return await requestRepositoryUrl(url, repository, maxBytes, 0, credentialOrigin, signal);
+  } catch (error) {
+    if (signal?.aborted) throw new Error(`request timed out after ${timeoutMs}ms`, { cause: error });
+    throw error;
+  }
 }
 
 async function requestRepositoryUrl(
   url: string,
   repository: Pick<HelmRepositoryEntry, "username" | "password" | "certFile" | "keyFile" | "caFile" | "insecure_skip_tls_verify" | "pass_credentials_all">,
-  timeoutMs: number,
   maxBytes: number,
   redirectCount: number,
   originalOrigin: string,
+  signal?: AbortSignal,
 ): Promise<Buffer> {
   if (redirectCount > MAX_REPOSITORY_REDIRECTS) throw new Error(`stopped after ${MAX_REPOSITORY_REDIRECTS} redirects`);
   const parsedUrl = new URL(url);
   const isHttps = parsedUrl.protocol === "https:";
   if (!isHttps && parsedUrl.protocol !== "http:") throw new Error(`unsupported chart repository scheme ${JSON.stringify(parsedUrl.protocol)}`);
   const headers: Record<string, string> = {};
-  const canSendCredentials = parsedUrl.origin === originalOrigin || repository.pass_credentials_all;
+  const canSendCredentials = parsedUrl.origin === originalOrigin;
   if (canSendCredentials && (repository.username !== "" || repository.password !== "")) {
     headers.Authorization = `Basic ${Buffer.from(`${repository.username}:${repository.password}`).toString("base64")}`;
   }
 
   const tlsOptions = isHttps ? {
     ...(repository.caFile === "" ? {} : { ca: await readFile(repository.caFile) }),
-    ...(repository.certFile === "" ? {} : { cert: await readFile(repository.certFile) }),
-    ...(repository.keyFile === "" ? {} : { key: await readFile(repository.keyFile) }),
+    ...(!canSendCredentials || repository.certFile === "" ? {} : { cert: await readFile(repository.certFile) }),
+    ...(!canSendCredentials || repository.keyFile === "" ? {} : { key: await readFile(repository.keyFile) }),
     rejectUnauthorized: !repository.insecure_skip_tls_verify,
   } : {};
-  const response = await new Promise<HttpResult>((resolve, reject) => {
-    const request = (isHttps ? httpsRequest : httpRequest)(parsedUrl, { headers, ...tlsOptions }, (incoming) => {
-      const declaredSize = Number(incoming.headers["content-length"]);
-      void readBoundedResponseBody(incoming, {
-        maxBytes,
-        ...(Number.isSafeInteger(declaredSize) ? { declaredSize } : {}),
-        temporaryDirectoryPrefix: "helm-repository-download-",
-        createLimitError: () => new Error(`response body exceeds the maximum size of ${maxBytes} bytes`),
-        onLimitExceeded: () => {
-          incoming.destroy();
-          request.destroy();
-        },
-      }).then((body) => resolve({
-        statusCode: incoming.statusCode ?? 0,
-        statusMessage: incoming.statusMessage ?? "",
-        headers: incoming.headers,
-        body,
-      }), reject);
-    });
-    request.setTimeout(timeoutMs, () => {
-      request.destroy();
-      reject(new Error(`request timed out after ${timeoutMs}ms`));
-    });
-    request.on("error", reject);
-    request.end();
+  const response: HttpResult = await requestBounded(parsedUrl.toString(), {
+    headers,
+    ...(isHttps ? { tls: tlsOptions } : {}),
+    ...(signal === undefined ? {} : { signal }),
+    maxBytes,
+    temporaryDirectoryPrefix: "helm-repository-download-",
   });
 
   const location = response.headers.location;
   if ([301, 302, 303, 307, 308].includes(response.statusCode) && typeof location === "string") {
-    return requestRepositoryUrl(new URL(location, parsedUrl).toString(), repository, timeoutMs, maxBytes, redirectCount + 1, originalOrigin);
+    return requestRepositoryUrl(new URL(location, parsedUrl).toString(), repository, maxBytes, redirectCount + 1, originalOrigin, signal);
   }
   if (response.statusCode < 200 || response.statusCode >= 300) {
     throw new Error(`failed to download ${url}: ${response.statusCode} ${response.statusMessage || STATUS_CODES[response.statusCode] || "Unknown"}`);
@@ -422,8 +441,8 @@ async function loadRepositoryFile(configPath?: string): Promise<RepositoryFile> 
       return [{
         name: value.name,
         url: value.url,
-        username: typeof value.username === "string" ? value.username : "",
-        password: typeof value.password === "string" ? value.password : "",
+        username: typeof value.username === "string" || typeof value.username === "number" ? String(value.username) : "",
+        password: typeof value.password === "string" || typeof value.password === "number" ? String(value.password) : "",
         certFile: typeof value.certFile === "string" ? value.certFile : "",
         keyFile: typeof value.keyFile === "string" ? value.keyFile : "",
         caFile: typeof value.caFile === "string" ? value.caFile : "",
@@ -776,9 +795,6 @@ function metadataForIndex(metadata: Record<string, unknown>): Record<string, unk
   }));
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function isMissingFile(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";

@@ -34,7 +34,7 @@ test("prints command help and version information", () => {
   assert.match(dependencyHelp, /--pass-credentials-all/u);
 
   const version = execFileSync(process.execPath, [cliPath, "--version"], { encoding: "utf8" });
-  assert.equal(version, 'version.BuildInfo{Version:"v4.3.3", GitCommit:"cd79a8946f4c14b5c153fe988f14d0b2fe32f11c", GitTreeState:"clean", GoVersion:"go1.27.4", KubeClientVersion:"v1.37"}\n');
+  assert.equal(version, "helm-typescript v0.1.0 (Helm compatibility v4.3.3)\n");
 
   const helpCommand = execFileSync(process.execPath, [cliPath, "help", "help"], { encoding: "utf8" });
   assert.match(helpCommand, /^Help provides help for any command/u);
@@ -252,15 +252,15 @@ test("command groups print help successfully when no subcommand is provided", ()
   }
 });
 
-test("version supports Helm short and template output", () => {
-  assert.equal(execFileSync(process.execPath, [cliPath, "version", "--short"], { encoding: "utf8" }), "v4.3.3+gcd79a89\n");
+test("version reports the package and Helm compatibility versions", () => {
+  assert.equal(execFileSync(process.execPath, [cliPath, "version", "--short"], { encoding: "utf8" }), "v0.1.0\n");
   assert.equal(
     execFileSync(process.execPath, [cliPath, "version", "--template", "{{.Version}}|{{.GitCommit}}|{{.GitTreeState}}|{{.GoVersion}}|{{.KubeClientVersion}}"], { encoding: "utf8" }),
-    "v4.3.3|cd79a8946f4c14b5c153fe988f14d0b2fe32f11c|clean|go1.27.4|v1.37",
+    "v0.1.0||||",
   );
   assert.equal(
     execFileSync(process.execPath, [cliPath, "version", "--short", "--template={{.Version}}"], { encoding: "utf8" }),
-    "v4.3.3",
+    "v0.1.0",
   );
 
   const missingTemplate = spawnSync(process.execPath, [cliPath, "version", "--template"], { encoding: "utf8" });
@@ -443,7 +443,7 @@ test("applies Helm global flags before and after a command", () => {
     { args: ["env", "HELM_DEBUG", "--debug=false"], expected: "false\n" },
     { args: ["--debug", "env", "HELM_DEBUG"], expected: "true\n" },
     { args: ["--kube-insecure-skip-tls-verify", "env", "HELM_KUBEINSECURE_SKIP_TLS_VERIFY"], expected: "true\n" },
-    { args: ["--namespace", "demo", "version", "--short"], expected: "v4.3.3+gcd79a89\n" },
+    { args: ["--namespace", "demo", "version", "--short"], expected: "v0.1.0\n" },
   ];
   for (const environmentCase of environmentCases) {
     assert.equal(execFileSync(process.execPath, [cliPath, ...environmentCase.args], { encoding: "utf8" }), environmentCase.expected);

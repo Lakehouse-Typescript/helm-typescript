@@ -1,3 +1,4 @@
+import { isRecord } from "./record.js";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -337,7 +338,10 @@ async function pluginProvenanceStatus(plugin: HelmInstalledPlugin): Promise<stri
 export async function installPlugin(source: string, options: PluginInstallOptions = {}): Promise<string> {
   const pluginRoots = pluginDirectories(options);
   const pluginRoot = pluginRoots[0] ?? path.join(os.homedir(), ".local", "share", "helm", "plugins");
-  if (/^https?:\/\//iu.test(source)) return installRemotePlugin(source, options, pluginRoot);
+  if (/^https?:\/\//iu.test(source)) {
+    if (!/\.(?:tgz|tar\.gz)$/iu.test(new URL(source).pathname)) return installVcsPlugin(source, options, pluginRoot);
+    return installRemotePlugin(source, options, pluginRoot);
+  }
   if (source.startsWith("oci://")) {
     const messages: string[] = [];
     const artifact = await downloadOciPlugin(source, {
@@ -599,7 +603,7 @@ async function invokeExtismPluginMessage(
     ? runtimeConfig.timeout
     : undefined;
   const fileSystem = asRecord(runtimeConfig.fileSystem);
-  const env = pluginEnvironment(plugin);
+  const env = sandboxedPluginEnvironment(plugin);
   let temporaryDirectory: string | undefined;
   if (fileSystem.createTempDir === true) {
     try {
@@ -689,7 +693,7 @@ async function installPluginArchive(
   let metadata: HelmPluginMetadata | undefined;
   let installed = false;
   try {
-    await extractChartArchive(archive, temporaryDirectory, { maxBytes: MAX_PLUGIN_ARCHIVE_BYTES, maxEntries: 10_000 }, (fileName) => isExecutableScript(fileName) ? 0o755 : 0o644);
+    await extractChartArchive(archive, temporaryDirectory, { maxBytes: MAX_PLUGIN_ARCHIVE_BYTES, maxEntries: 10_000 }, (_fileName, archiveMode) => archiveMode);
     let pluginYaml: string;
     try {
       pluginYaml = await readFile(path.join(temporaryDirectory, "plugin.yaml"), "utf8");
@@ -969,10 +973,6 @@ async function ensurePluginDestinationAvailable(destination: string): Promise<vo
   }
 }
 
-function isExecutableScript(fileName: string): boolean {
-  return /\.(?:sh|bash|py|pl|rb|js|mjs|cjs)$/iu.test(fileName);
-}
-
 function isArrayOfRecords(value: unknown): value is Record<string, unknown>[] {
   return Array.isArray(value) && value.every(isRecord);
 }
@@ -1032,9 +1032,16 @@ function pluginEnvironment(plugin: HelmInstalledPlugin): Record<string, string> 
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function sandboxedPluginEnvironment(plugin: HelmInstalledPlugin): Record<string, string> {
+  const helm = getHelmEnvironment();
+  return {
+    HELM_PLUGIN_NAME: plugin.name,
+    HELM_PLUGIN_DIR: plugin.path,
+    HELM_NAMESPACE: helm.HELM_NAMESPACE ?? "default",
+    HELM_DEBUG: helm.HELM_DEBUG ?? "false",
+  };
 }
+
 
 function isMissingFile(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";

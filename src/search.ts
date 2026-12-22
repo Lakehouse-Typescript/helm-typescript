@@ -1,3 +1,4 @@
+import { satisfiesHelmVersion, validHelmConstraint } from "./helm-constraints.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { RE2JS } from "re2js";
@@ -101,8 +102,8 @@ export async function searchChartRepositories(
     : options.devel
       ? ">0.0.0-0"
       : ">0.0.0";
-  const validConstraint = semver.validRange(versionConstraint);
-  if (validConstraint === null) throw new Error(`an invalid version/constraint format: ${versionConstraint}`);
+  const validConstraint = versionConstraint;
+  if (!validHelmConstraint(validConstraint)) throw new Error(`an invalid version/constraint format: ${versionConstraint}`);
   const foundNames = new Set<string>();
   const results = candidates.filter((result) => {
     if (!matchesHelmConstraint(result.chart.version, validConstraint)) return false;
@@ -179,7 +180,7 @@ function compareSearchResults(left: ChartRepositorySearchResult, right: ChartRep
 
 function matchesHelmConstraint(version: string, constraint: string): boolean {
   const normalizedVersion = parseHelmVersion(version);
-  return normalizedVersion !== undefined && semver.satisfies(normalizedVersion, constraint, { includePrerelease: constraint.includes("-") });
+  return normalizedVersion !== undefined && satisfiesHelmVersion(normalizedVersion, constraint);
 }
 
 function truncate(value: string, width: number): string {

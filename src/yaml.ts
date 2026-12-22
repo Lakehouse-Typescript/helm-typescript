@@ -1,4 +1,4 @@
-import { parseDocument, Scalar, stringify } from "yaml";
+import { parseAllDocuments, Scalar, stringify, type Document } from "yaml";
 
 export type Values = Record<string, unknown>;
 
@@ -10,6 +10,32 @@ export interface YamlParserErrorLike {
 
 export interface YamlParseOptions {
   readonly preserveFloat64Numbers?: boolean;
+}
+
+export function parseHelmYamlDocuments(source: string, preserveLargeIntegers = false): ReturnType<typeof parseAllDocuments> {
+  return parseAllDocuments(source.replace(/^\uFEFF/u, ""), {
+    uniqueKeys: false,
+    intAsBigInt: preserveLargeIntegers,
+    version: "1.1",
+    customTags: (tags) => tags.filter((tag) => typeof tag === "string" ||
+      (tag.format !== "TIME" && tag.tag !== "tag:yaml.org,2002:timestamp")),
+  });
+}
+
+export function yamlDocumentValue(document: Document, preserveLargeIntegers = false): unknown {
+  const value: unknown = document.toJS({ maxAliasCount: 1_000 });
+  if (!preserveLargeIntegers) return value;
+  const seen = new WeakMap<object, unknown>();
+  const normalize = (item: unknown): unknown => {
+    if (typeof item === "bigint") return item >= BigInt(Number.MIN_SAFE_INTEGER) && item <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(item) : item;
+    if (item === null || typeof item !== "object") return item;
+    if (seen.has(item)) return seen.get(item);
+    const result: unknown[] | Record<string, unknown> = Array.isArray(item) ? [] : {};
+    seen.set(item, result);
+    for (const [key, child] of Object.entries(item)) Object.defineProperty(result, key, { value: normalize(child), enumerable: true, writable: true, configurable: true });
+    return result;
+  };
+  return normalize(value);
 }
 
 export function formatHelmYamlParserError(error: YamlParserErrorLike): string {
@@ -35,18 +61,51 @@ export function formatHelmYamlParserError(error: YamlParserErrorLike): string {
 }
 
 export function parseYamlDocument(source: string, fileName: string, options: YamlParseOptions = {}): unknown {
-  const document = parseDocument(source.replace(/^\uFEFF/, ""), {
-    uniqueKeys: false,
-    version: "1.2",
-  });
+  const document = parseHelmYamlDocuments(source)[0];
+  if (!document) return null;
 
   if (document.errors.length > 0) {
     throw new Error(`cannot load ${fileName}: error converting YAML to JSON: ${formatHelmYamlParserError(document.errors[0] ?? { message: "invalid YAML" })}`);
   }
 
-  return document.toJS(options.preserveFloat64Numbers
-    ? { reviver: (_key, value: unknown) => typeof value === "number" ? Number.isFinite(value) ? new Number(value) : null : value }
-    : undefined);
+  const value = yamlDocumentValue(document);
+  return options.preserveFloat64Numbers ? wrapFloatNumbers(value) : value;
+}
+
+function wrapFloatNumbers(value: unknown): unknown {
+  if (typeof value === "number") return Number.isFinite(value) ? new Number(value) : null;
+  if (Array.isArray(value)) return value.map(wrapFloatNumbers);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, wrapFloatNumbers(child)]));
+  }
+  return value;
+}
+
+export function parseYamlValues(source: string, fileName: string): Values {
+  let values: Values = {};
+  for (const document of parseHelmYamlDocuments(source)) {
+    if (document.errors.length > 0) {
+      throw new Error(`cannot load ${fileName}: error converting YAML to JSON: ${formatHelmYamlParserError(document.errors[0] ?? { message: "invalid YAML" })}`);
+    }
+    const value = yamlDocumentValue(document);
+    if (value === null) continue;
+    if (typeof value !== "object" || Array.isArray(value)) throw new Error(`${fileName} must contain a mapping`);
+    values = mergeValueDocuments(values, value as Values);
+  }
+  return values;
+}
+
+function mergeValueDocuments(base: Values, overrides: Values): Values {
+  const result = { ...base };
+  const isMap = (item: unknown): item is Values => item !== null && typeof item === "object" && !Array.isArray(item);
+  for (const [key, value] of Object.entries(overrides)) {
+    const existing = result[key];
+    Object.defineProperty(result, key, {
+      value: isMap(existing) && isMap(value) ? mergeValueDocuments(existing, value) : value,
+      writable: true, enumerable: true, configurable: true,
+    });
+  }
+  return result;
 }
 
 export function parseYamlMap(source: string, fileName: string, options: YamlParseOptions = {}): Values {
@@ -84,11 +143,11 @@ function findUnsupportedYamlNumber(value: unknown): string | undefined {
 }
 
 export function stringifyYaml(value: unknown): string {
-  return stringify(value);
+  return stringify(value, { version: "1.1" });
 }
 
 export function stringifyChartMetadata(metadata: Record<string, unknown>): string {
-  return stringify(quoteChartMetadataValues(metadata), { sortMapEntries: true, indentSeq: false });
+  return stringify(quoteChartMetadataValues(metadata), { version: "1.1", sortMapEntries: true, indentSeq: false });
 }
 
 function quoteChartMetadataValues(value: unknown): unknown {
