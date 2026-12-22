@@ -5,6 +5,7 @@ import { parseHelmVersion } from "./helm-version.js";
 import { isIgnored, parseIgnoreRules } from "./ignore.js";
 import { parseYamlDocument, parseYamlMap, type Values } from "./yaml.js";
 import { compareUtf8 } from "./string-order.js";
+import { sanitizeGoUnicode17 } from "./go-unicode.js";
 
 export const MAX_CHART_BYTES = 300 * 1024 * 1024;
 export const MAX_CHART_FILES = 50_000;
@@ -496,21 +497,20 @@ export function validateChartMetadata(metadata: ChartMetadata): void {
 }
 
 function sanitizeChartMetadataStrings(metadata: ChartMetadata): void {
-  const sanitize = (value: string): string => value.replace(/\p{White_Space}/gu, " ").replace(/\p{C}/gu, "");
   const record = metadata as Record<string, unknown>;
   for (const field of ["name", "home", "description", "icon", "condition", "tags", "appVersion", "kubeVersion"]) {
-    if (typeof record[field] === "string") record[field] = sanitize(record[field] as string);
+    if (typeof record[field] === "string") record[field] = sanitizeGoUnicode17(record[field] as string);
   }
   for (const field of ["sources", "keywords"]) {
     const values = record[field];
-    if (Array.isArray(values)) record[field] = values.map((value: unknown) => typeof value === "string" ? sanitize(value) : value);
+    if (Array.isArray(values)) record[field] = values.map((value: unknown) => typeof value === "string" ? sanitizeGoUnicode17(value) : value);
   }
   const maintainers = record.maintainers;
   if (Array.isArray(maintainers)) {
     for (const maintainer of maintainers) {
       if (!isRecord(maintainer)) continue;
       for (const field of ["name", "email", "url"]) {
-        if (typeof maintainer[field] === "string") maintainer[field] = sanitize(maintainer[field] as string);
+        if (typeof maintainer[field] === "string") maintainer[field] = sanitizeGoUnicode17(maintainer[field] as string);
       }
     }
   }
@@ -519,10 +519,10 @@ function sanitizeChartMetadataStrings(metadata: ChartMetadata): void {
     for (const dependency of dependencies) {
       if (!isRecord(dependency)) continue;
       for (const field of ["name", "version", "repository", "condition"]) {
-        if (typeof dependency[field] === "string") dependency[field] = sanitize(dependency[field] as string);
+        if (typeof dependency[field] === "string") dependency[field] = sanitizeGoUnicode17(dependency[field] as string);
       }
       if (Array.isArray(dependency.tags)) {
-        dependency.tags = dependency.tags.map((value: unknown) => typeof value === "string" ? sanitize(value) : value);
+        dependency.tags = dependency.tags.map((value: unknown) => typeof value === "string" ? sanitizeGoUnicode17(value) : value);
       }
     }
   }

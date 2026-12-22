@@ -12,6 +12,7 @@ import { parseYamlDocument } from "./yaml.js";
 import { helmCacheHome, helmConfigHome } from "./helm-paths.js";
 import { invokePluginGetter } from "./plugin-getter.js";
 import type { PluginDirectoryOptions } from "./plugins.js";
+import { readBoundedResponseBody } from "./response-body.js";
 import { compareUtf8 } from "./string-order.js";
 
 const MAX_HTTP_RESPONSE_BYTES = 1024 * 1024 * 1024;
@@ -20,7 +21,7 @@ const MAX_REPOSITORY_INDEX_ENTRIES = 100_000;
 const MAX_REPOSITORY_REDIRECTS = 10;
 const repositoryIndexFields = new Set(["apiVersion", "generated", "entries", "publicKeys", "annotations", "serverInfo"]);
 const chartMetadataFields = new Set([
-  "name", "home", "sources", "version", "description", "keywords", "maintainers", "apiVersion",
+  "name", "home", "sources", "version", "description", "keywords", "maintainers", "icon", "apiVersion",
   "condition", "tags", "appVersion", "deprecated", "annotations", "kubeVersion", "dependencies", "type",
 ]);
 const chartVersionFields = new Set([
@@ -363,33 +364,22 @@ async function requestRepositoryUrl(
   } : {};
   const response = await new Promise<HttpResult>((resolve, reject) => {
     const request = (isHttps ? httpsRequest : httpRequest)(parsedUrl, { headers, ...tlsOptions }, (incoming) => {
-      const chunks: Buffer[] = [];
-      let size = 0;
       const declaredSize = Number(incoming.headers["content-length"]);
-      if (Number.isSafeInteger(declaredSize) && declaredSize > maxBytes) {
-        incoming.destroy();
-        request.destroy();
-        reject(new Error(`response body exceeds the maximum size of ${maxBytes} bytes`));
-        return;
-      }
-      incoming.on("data", (chunk: Buffer | string) => {
-        const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        size += data.length;
-        if (size > maxBytes) {
+      void readBoundedResponseBody(incoming, {
+        maxBytes,
+        ...(Number.isSafeInteger(declaredSize) ? { declaredSize } : {}),
+        temporaryDirectoryPrefix: "helm-repository-download-",
+        createLimitError: () => new Error(`response body exceeds the maximum size of ${maxBytes} bytes`),
+        onLimitExceeded: () => {
           incoming.destroy();
           request.destroy();
-          reject(new Error(`response body exceeds the maximum size of ${maxBytes} bytes`));
-          return;
-        }
-        chunks.push(data);
-      });
-      incoming.on("error", reject);
-      incoming.on("end", () => resolve({
+        },
+      }).then((body) => resolve({
         statusCode: incoming.statusCode ?? 0,
         statusMessage: incoming.statusMessage ?? "",
         headers: incoming.headers,
-        body: Buffer.concat(chunks),
-      }));
+        body,
+      }), reject);
     });
     request.setTimeout(timeoutMs, () => {
       request.destroy();

@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readdir, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 const sourceDirectory = fileURLToPath(new URL("../src/completion-scripts/", import.meta.url));
@@ -21,5 +21,8 @@ const gzipSourceDirectory = fileURLToPath(new URL("../scripts/helm-gzip-wasm/ass
 const gzipDestinationDirectory = fileURLToPath(new URL("../dist/src/helm-gzip/", import.meta.url));
 await mkdir(gzipDestinationDirectory, { recursive: true });
 for (const file of ["helm-gzip.wasm", "wasm_exec.cjs"]) {
-  await copyFile(`${gzipSourceDirectory}${file}`, `${gzipDestinationDirectory}${file}`);
+  const destination = `${gzipDestinationDirectory}${file}`;
+  await rm(destination, { force: true });
+  await copyFile(`${gzipSourceDirectory}${file}`, destination);
+  await chmod(destination, 0o644);
 }

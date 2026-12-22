@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +33,28 @@ test("generates completion scripts for the supported shells", () => {
   assert.match(generateCompletionScript("powershell", "helm-typescript", true), /__completeNoDesc/u);
   assert.match(generateCompletionScript("zsh", "helm-typescript", true), /__completeNoDesc/u);
   assert.match(bash, /__helm_get_completion_results/u);
+  const aliasBash = generateCompletionScript("bash", "helm-typescript", false, "/usr/local/bin/helm");
+  assert.match(aliasBash, /complete -o default -F __start_helm helm-typescript/u);
+  assert.match(aliasBash, /complete -o default -F __start_helm helm\n/u);
+  const aliasZsh = generateCompletionScript("zsh", "helm-typescript", false, "/usr/local/bin/helm");
+  assert.match(aliasZsh, /compdef _helm helm-typescript/u);
+  assert.match(aliasZsh, /compdef _helm helm\n/u);
+});
+
+test("completion scripts register a symlink invocation as an alias", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-completion-alias-"));
+  try {
+    const alias = path.join(directory, "helm");
+    await symlink(cliPath, alias);
+    const bash = execFileSync(process.execPath, [alias, "completion", "bash"], { encoding: "utf8" });
+    const zsh = execFileSync(process.execPath, [alias, "completion", "zsh"], { encoding: "utf8" });
+    assert.match(bash, /complete -o default -F __start_helm helm-typescript/u);
+    assert.match(bash, /complete -o default -F __start_helm helm\n/u);
+    assert.match(zsh, /compdef _helm helm-typescript/u);
+    assert.match(zsh, /compdef _helm helm\n/u);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("suggests root commands, nested commands, flags, and flag values", () => {
@@ -357,6 +379,7 @@ test("CLI emits completion scripts and accepts hidden completion requests", () =
   const script = execFileSync(process.execPath, [cliPath, "completion", "bash"], { encoding: "utf8" });
   assert.match(script, /complete -o default/u);
   assert.doesNotMatch(script, /__HELM_BINARY__/u, "generated completion templates should not leave their executable placeholder in place");
+  assert.doesNotMatch(script, /__start_helm cli\.js/u);
 
   const candidates = spawnSync(process.execPath, [cliPath, "__complete", "repo", ""], { encoding: "utf8" });
   assert.equal(candidates.status, 0);

@@ -192,6 +192,7 @@ entries:
   - apiVersion: v9
     name: future-api
     version: 1.0.0
+    icon: https://example.test/future-api.svg
   default-api:
   - name: default-api
     version: 2.0.0
@@ -212,6 +213,7 @@ entries:
   - null
 `, "validation index", { onWarning: (message) => warnings.push(message) });
     assert.equal(validated.entries["future-api"]?.[0]?.apiVersion, "v9");
+    assert.equal(validated.entries["future-api"]?.[0]?.icon, "https://example.test/future-api.svg");
     assert.equal(validated.entries["default-api"]?.[0]?.apiVersion, "v1");
     assert.equal((validated.entries["default-api"]?.[0]?.dependencies as unknown[])?.length, 2);
     assert.equal(validated.entries.sanitized?.[0]?.name, "sa mple");

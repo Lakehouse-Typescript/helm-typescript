@@ -77,13 +77,22 @@ export function completionHelpText(): string {
   return `\nGenerate autocompletion scripts for Helm for the specified shell.\n\nUsage:\n  helm completion [command]\n\nAvailable Commands:\n  bash        generate autocompletion script for bash\n  fish        generate autocompletion script for fish\n  powershell  generate autocompletion script for powershell\n  zsh         generate autocompletion script for zsh\n\nFlags:\n  -h, --help   help for completion\n`;
 }
 
-export function generateCompletionScript(shell: CompletionShell, binary = "helm-typescript", noDescriptions = false): string {
+export function generateCompletionScript(shell: CompletionShell, binary = "helm-typescript", noDescriptions = false, alias?: string): string {
   const commandName = path.basename(binary);
   const templateUrl = new URL(`./completion-scripts/${shell}.txt`, import.meta.url);
   const command = shell === "powershell" ? powerShellQuote(commandName) : shell === "fish" ? fishWord(commandName) : shellWord(commandName);
   let script = readFileSync(templateUrl, "utf8").replaceAll("__HELM_BINARY__", command);
   if (noDescriptions) script = script.replaceAll(" __complete ", " __completeNoDesc ");
   if (shell === "zsh") script = script.trimEnd();
+  const aliasName = alias === undefined ? undefined : path.basename(alias);
+  if (aliasName !== undefined && aliasName !== commandName) {
+    const aliasCommand = shellWord(aliasName);
+    if (shell === "bash") {
+      script += `\nif [[ $(type -t compopt) = "builtin" ]]; then\n    complete -o default -F __start_helm ${aliasCommand}\nelse\n    complete -o default -o nospace -F __start_helm ${aliasCommand}\nfi\n`;
+    } else if (shell === "zsh") {
+      script += `\ncompdef _helm ${aliasCommand}\n`;
+    }
+  }
   return script;
 }
 

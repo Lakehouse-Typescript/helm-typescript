@@ -11,6 +11,7 @@ import { getHelmEnvironment } from "./environment.js";
 import { defaultKeyringPath, signProvenanceBytes, verifyChartBytes } from "./provenance.js";
 import { createHelmTarball, type HelmTarFile } from "./package.js";
 import { downloadOciPlugin } from "./oci-registry.js";
+import { DEFAULT_RESPONSE_MEMORY_THRESHOLD_BYTES, readBoundedResponseBody } from "./response-body.js";
 import { parseYamlDocument } from "./yaml.js";
 
 export const MAX_PLUGIN_ARCHIVE_BYTES = 1024 * 1024 * 1024;
@@ -799,30 +800,24 @@ export async function readBoundedResponse(
   response: Response | undefined,
   url: string,
   maxBytes = MAX_PLUGIN_ARCHIVE_BYTES,
+  memoryThresholdBytes = DEFAULT_RESPONSE_MEMORY_THRESHOLD_BYTES,
 ): Promise<Buffer> {
   if (!response) throw new Error(`failed to download plugin from ${JSON.stringify(url)}`);
-  const contentLength = Number(response.headers.get("content-length"));
+  const contentLengthHeader = response.headers.get("content-length");
+  const contentLength = contentLengthHeader === null ? undefined : Number(contentLengthHeader);
   const limitDescription = maxBytes === 1024 * 1024 * 1024 ? "1 GiB" : `${maxBytes} bytes`;
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+  if (contentLength !== undefined && Number.isFinite(contentLength) && contentLength > maxBytes) {
     await response.body?.cancel();
     throw new Error(`plugin archive exceeds the ${limitDescription} download limit`);
   }
   if (!response.body) return Buffer.alloc(0);
-  const reader = response.body.getReader();
-  const chunks: Buffer[] = [];
-  let length = 0;
-  while (true) {
-    const chunk = await reader.read();
-    if (chunk.done) break;
-    const data = Buffer.from(chunk.value);
-    length += data.length;
-    if (length > maxBytes) {
-      await reader.cancel();
-      throw new Error(`plugin archive exceeds the ${limitDescription} download limit`);
-    }
-    chunks.push(data);
-  }
-  return Buffer.concat(chunks, length);
+  return readBoundedResponseBody(response.body, {
+    maxBytes,
+    ...(contentLength !== undefined && Number.isSafeInteger(contentLength) ? { declaredSize: contentLength } : {}),
+    memoryThresholdBytes,
+    temporaryDirectoryPrefix: "helm-plugin-download-",
+    createLimitError: () => new Error(`plugin archive exceeds the ${limitDescription} download limit`),
+  });
 }
 
 function isNotFoundResponse(error: unknown): boolean {

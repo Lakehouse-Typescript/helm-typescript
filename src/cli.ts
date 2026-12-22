@@ -1386,7 +1386,18 @@ function runCompletionCommand(args: readonly string[]): string {
   if (unexpected !== undefined) {
     throw new Error(unexpected.startsWith("-") ? `unknown flag: ${unexpected}` : `unknown flag or argument ${JSON.stringify(unexpected)}`);
   }
-  return generateCompletionScript(shell as CompletionShell, process.env.HELM_BIN ?? "helm-typescript", args.includes("--no-descriptions"));
+  const configuredBinary = process.env.HELM_BIN;
+  const invokedBinary = configuredBinary === undefined ? process.argv[1] : undefined;
+  const invokedBinaryName = invokedBinary === undefined ? undefined : path.basename(invokedBinary);
+  const invokedScript = invokedBinaryName !== undefined && !/\.(?:cjs|mjs|js|cts|mts|ts|tsx)$/iu.test(invokedBinaryName)
+    ? invokedBinary
+    : undefined;
+  return generateCompletionScript(
+    shell as CompletionShell,
+    configuredBinary ?? "helm-typescript",
+    args.includes("--no-descriptions"),
+    invokedScript,
+  );
 }
 
 function docsHelpText(): string {
@@ -5055,13 +5066,24 @@ function mergeInputValues(base: Values, overrides: Values): Values {
 
 async function applyStrvals(values: Values, source: string, mode: StrvalsMode): Promise<void> {
   try {
-    await parseStrvalsInto(values, source, mode, (filePath) => readFile(filePath, "utf8"));
+    await parseStrvalsInto(values, source, mode, readStrvalsFile);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (mode === "json" && message.startsWith("failed parsing --set-json data JSON:")) throw error;
     if (mode === "json") throw new Error(`failed parsing --set-json data ${source}`);
     const flag = mode === "typed" ? "--set" : mode === "string" ? "--set-string" : mode === "file" ? "--set-file" : "--set-literal";
     throw new Error(`failed parsing ${flag} data: ${message}`);
+  }
+}
+
+async function readStrvalsFile(filePath: string): Promise<string> {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch (error) {
+    if (filePath === "" && error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new Error("open : no such file or directory");
+    }
+    throw error;
   }
 }
 

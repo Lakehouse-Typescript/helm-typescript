@@ -1234,6 +1234,39 @@ test("template merges value flags in Helm precedence order", async () => {
   }
 });
 
+test("template reports an empty set-file path like Helm", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-cli-set-file-"));
+  try {
+    await mkdir(path.join(directory, "templates"));
+    await writeFile(path.join(directory, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.2.3\n");
+    const result = spawnSync(process.execPath, [cliPath, "template", "demo", directory, "--set-file", "empty="], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "Error: failed parsing --set-file data: open : no such file or directory\n");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("template reports overflowing --set-json numbers like Helm", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-cli-set-json-"));
+  try {
+    await mkdir(path.join(directory, "templates"));
+    await writeFile(path.join(directory, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.2.3\n");
+    const assignment = spawnSync(process.execPath, [cliPath, "template", "demo", directory, "--set-json", "overflow=1e309"], { encoding: "utf8" });
+    assert.equal(assignment.status, 1);
+    assert.equal(assignment.stdout, "");
+    assert.equal(assignment.stderr, "Error: failed parsing --set-json data overflow=1e309\n");
+
+    const object = spawnSync(process.execPath, [cliPath, "template", "demo", directory, "--set-json", '{"overflow":1e309}'], { encoding: "utf8" });
+    assert.equal(object.status, 1);
+    assert.equal(object.stdout, "");
+    assert.equal(object.stderr, 'Error: failed parsing --set-json data JSON: {"overflow":1e309}\n');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("template validates rendered documents and debug prints invalid YAML", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-cli-debug-"));
   try {
@@ -1814,15 +1847,28 @@ test("template preserves Helm --set boundaries and literal commas", async () => 
       "preview",
       directory,
       "--set",
-      "trailing=ok,",
+      "trailing=ok,emptyIndexed[0]",
       "--set-literal",
       "literal=left,right=notseparate",
+      "--set-literal",
+      "literalList[0].key=literal-value",
     ], { encoding: "utf8" });
-    assert.ok(output.includes('values: "{\\"literal\\":\\"left,right=notseparate\\",\\"trailing\\":\\"ok\\"}"'));
+    assert.ok(output.includes('values: "{\\"emptyIndexed\\":[],\\"literal\\":\\"left,right=notseparate\\",\\"literalList\\":[{\\"key\\":\\"literal-value\\"}],\\"trailing\\":\\"ok\\"}"'));
 
     const quotedComma = spawnSync(process.execPath, [cliPath, "template", "preview", directory, "--set", 'quoted="left,right"'], { encoding: "utf8" });
     assert.equal(quotedComma.status, 1);
     assert.match(quotedComma.stderr, /failed parsing --set data: key .*right.*has no value/u);
+
+    const emptyLiteralKey = spawnSync(process.execPath, [cliPath, "template", "preview", directory, "--set-literal", "name1.=name2"], { encoding: "utf8" });
+    assert.equal(emptyLiteralKey.status, 1);
+    assert.match(emptyLiteralKey.stderr, /key map "name1" has no value/u);
+
+    const invalidIndexSuffix = spawnSync(process.execPath, [cliPath, "template", "preview", directory, "--set", "items[0]name=value"], { encoding: "utf8" });
+    assert.equal(invalidIndexSuffix.status, 1);
+    assert.match(invalidIndexSuffix.stderr, /unexpected data at end of array index: \['n' 'a' 'm' 'e'\]/u);
+
+    const incompleteIndex = execFileSync(process.execPath, [cliPath, "template", "preview", directory, "--set", "items[1"], { encoding: "utf8" });
+    assert.match(incompleteIndex, /values: "\{\}"/u);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -1850,6 +1896,29 @@ test("template preserves --set int64 and --set-json float64 numeric types", asyn
     assert.match(output, /setLess: "true"/u);
     assert.match(output, /jsonType: "float64"/u);
     assert.match(output, /large: "9007199254740993"/u);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("template replaces isolated JSON surrogates like Go", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-cli-json-surrogates-"));
+  try {
+    await mkdir(path.join(directory, "templates"));
+    await writeFile(path.join(directory, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.2.3\n");
+    await writeFile(path.join(directory, "templates", "unicode.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: unicode\ndata:\n  high: {{ .Values.high | quote }}\n  low: {{ .Values.low | quote }}\n  pair: {{ .Values.pair | quote }}\n");
+
+    const output = execFileSync(process.execPath, [
+      cliPath,
+      "template",
+      "demo",
+      directory,
+      "--set-json",
+      String.raw`high="\ud800",low="\udc00",pair="\ud83d\ude00"`,
+    ], { encoding: "utf8" });
+    assert.match(output, /high: "�"/u);
+    assert.match(output, /low: "�"/u);
+    assert.match(output, /pair: "😀"/u);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -72,6 +72,7 @@ test("push uploads OCI chart layers and adjacent provenance, then pulls the same
 test("push serializes Helm metadata fields and protects OCI title and version annotations", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-oci-push-metadata-"));
   const registry = await startRegistry();
+  const unicode17Cjk = String.fromCodePoint(0x323b0);
   try {
     const chartDirectory = path.join(root, "source");
     await mkdir(chartDirectory);
@@ -82,7 +83,7 @@ test("push serializes Helm metadata fields and protects OCI title and version an
       "home: https://example.test/project",
       "sources:",
       "  - https://example.test/source",
-      "description: Full chart metadata",
+      `description: Full chart metadata ${unicode17Cjk}`,
       "keywords:",
       "  - alpha",
       "  - beta",
@@ -118,7 +119,7 @@ test("push serializes Helm metadata fields and protects OCI title and version an
       home: "https://example.test/project",
       sources: ["https://example.test/source"],
       version: "2.4.5",
-      description: "Full chart metadata",
+      description: `Full chart metadata ${unicode17Cjk}`,
       keywords: ["alpha", "beta"],
       maintainers: [{ name: "Maintainer One", email: "maintainer@example.test", url: "https://example.test/maintainer" }],
       icon: "https://example.test/icon.png",
@@ -144,6 +145,32 @@ test("push serializes Helm metadata fields and protects OCI title and version an
     assert.equal(manifest.annotations["com.example.a"], "a-value");
   } finally {
     await close(registry.server);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("OCI push preserves HEAD requests across 301, 302, and 303 redirects", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-oci-head-redirect-"));
+  const chartPath = path.join(root, "hashtest-1.2.3.tgz");
+  try {
+    await writeFile(chartPath, archiveBytes);
+    for (const redirectStatus of [301, 302, 303]) {
+      const statusRoot = path.join(root, String(redirectStatus));
+      await mkdir(statusRoot);
+      const registry = await startRegistry(false, redirectStatus);
+      try {
+        const configPath = await writeRegistryConfig(statusRoot, registry.authority);
+        await pushOciChart(chartPath, registry.remote, { registryConfig: configPath, plainHttp: true });
+
+        const blobRequests = registry.requests.filter((request) =>
+          request.pathname.startsWith("/v2/charts/hashtest/blobs/") && !request.pathname.includes("/uploads/"));
+        assert.ok(blobRequests.some((request) => request.statusCode === redirectStatus));
+        assert.equal(blobRequests.filter((request) => request.method === "GET").length, 0);
+      } finally {
+        await close(registry.server);
+      }
+    }
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -221,7 +248,7 @@ interface RegistryHarness {
   readonly tokenRequests: number;
 }
 
-async function startRegistry(requireBearer = false): Promise<RegistryHarness> {
+async function startRegistry(requireBearer = false, headRedirectStatus?: number): Promise<RegistryHarness> {
   const requests: RequestRecord[] = [];
   const blobs = new Map<string, Buffer>();
   const manifests = new Map<string, Buffer>();
@@ -265,6 +292,11 @@ async function startRegistry(requireBearer = false): Promise<RegistryHarness> {
 
     const blobPrefix = "/v2/charts/hashtest/blobs/";
     const manifestPrefix = "/v2/charts/hashtest/manifests/";
+    if (request.method === "HEAD" && headRedirectStatus !== undefined &&
+      requestUrl.pathname.startsWith(blobPrefix) && requestUrl.searchParams.get("redirected") !== "1") {
+      finish(headRedirectStatus, { location: `${requestUrl.pathname}?redirected=1` });
+      return;
+    }
     if (request.method === "HEAD" && requestUrl.pathname.startsWith(blobPrefix)) {
       const digest = requestUrl.pathname.slice(blobPrefix.length);
       const blob = blobs.get(digest);

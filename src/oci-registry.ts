@@ -10,8 +10,10 @@ import path from "node:path";
 import semver from "semver";
 import { MAX_CHART_BYTES } from "./chart.js";
 import { loadChart, type ChartMetadata } from "./chart.js";
+import { sanitizeGoUnicode17 } from "./go-unicode.js";
 import { compareUtf8 } from "./string-order.js";
 import { helmConfigHome } from "./helm-paths.js";
+import { readBoundedResponseBody } from "./response-body.js";
 
 const HELM_CONFIG_BASENAME = "registry/config.json";
 const MAX_REGISTRY_RESPONSE_BYTES = 10 * 1024 * 1024;
@@ -27,6 +29,7 @@ const OCI_MANIFEST_MEDIA_TYPE = "application/vnd.oci.image.manifest.v1+json";
 const OCI_INDEX_MEDIA_TYPE = "application/vnd.oci.image.index.v1+json";
 const MANIFEST_ACCEPT = [OCI_MANIFEST_MEDIA_TYPE, OCI_INDEX_MEDIA_TYPE].join(", ");
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const REDIRECT_STATUSES_WITHOUT_BODY = new Set([301, 302, 303]);
 
 export interface OciRegistryOptions {
   readonly version?: string;
@@ -697,44 +700,24 @@ class OciRegistryClient {
     const tls = parsedUrl.protocol === "https:" ? this.tlsOptions : {};
     const response = await new Promise<RegistryResponse>((resolve, reject) => {
       const request = (parsedUrl.protocol === "https:" ? httpsRequest : httpRequest)(parsedUrl, { method, headers, ...tls }, (incoming) => {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        let rejected = false;
-        const rejectOversizedResponse = (): void => {
-          if (rejected) return;
-          rejected = true;
-          incoming.destroy();
-          request.destroy();
-          reject(new Error(`response body exceeds the maximum size of ${maxBytes} bytes`));
-        };
         const responseHasBody = method !== "HEAD" && incoming.statusCode !== 204 && incoming.statusCode !== 205 && incoming.statusCode !== 304;
         const declaredSize = Number(incoming.headers["content-length"]);
-        if (responseHasBody && Number.isSafeInteger(declaredSize) && declaredSize > maxBytes) {
-          rejectOversizedResponse();
-          return;
-        }
-        incoming.on("data", (chunk: Buffer | string) => {
-          if (rejected) return;
-          const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          size += bytes.length;
-          if (size > maxBytes) {
-            rejectOversizedResponse();
-            return;
-          }
-          chunks.push(bytes);
-        });
-        incoming.on("error", (error) => {
-          if (!rejected) reject(error);
-        });
-        incoming.on("end", () => {
-          if (!rejected) resolve({
-            statusCode: incoming.statusCode ?? 0,
-            statusMessage: incoming.statusMessage ?? "",
-            headers: incoming.headers,
-            body: Buffer.concat(chunks),
-            requestUrl: parsedUrl.toString(),
-          });
-        });
+        void readBoundedResponseBody(incoming, {
+          maxBytes,
+          ...(responseHasBody && Number.isSafeInteger(declaredSize) ? { declaredSize } : {}),
+          temporaryDirectoryPrefix: "helm-oci-response-",
+          createLimitError: () => new Error(`response body exceeds the maximum size of ${maxBytes} bytes`),
+          onLimitExceeded: () => {
+            incoming.destroy();
+            request.destroy();
+          },
+        }).then((body) => resolve({
+          statusCode: incoming.statusCode ?? 0,
+          statusMessage: incoming.statusMessage ?? "",
+          headers: incoming.headers,
+          body,
+          requestUrl: parsedUrl.toString(),
+        }), reject);
       });
       request.setTimeout(this.timeoutMs, () => {
         request.destroy();
@@ -746,8 +729,10 @@ class OciRegistryClient {
     const location = response.headers.location;
     if (REDIRECT_STATUSES.has(response.statusCode) && typeof location === "string") {
       const redirected = new URL(location, parsedUrl);
-      const redirectHeaders = redirected.origin === initialOrigin ? headers : omitAuthorization(headers);
-      const changeToGet = response.statusCode === 303 || ((response.statusCode === 301 || response.statusCode === 302) && method !== "GET");
+      const headersAfterOriginCheck = redirected.origin === initialOrigin ? headers : omitAuthorization(headers);
+      const redirectDropsBody = REDIRECT_STATUSES_WITHOUT_BODY.has(response.statusCode);
+      const redirectHeaders = redirectDropsBody ? omitRequestBodyHeaders(headersAfterOriginCheck) : headersAfterOriginCheck;
+      const changeToGet = redirectDropsBody && method !== "GET" && method !== "HEAD";
       return this.request(
         redirected.toString(),
         redirectHeaders,
@@ -755,7 +740,7 @@ class OciRegistryClient {
         redirectCount + 1,
         initialOrigin,
         changeToGet ? "GET" : method,
-        changeToGet ? undefined : body,
+        redirectDropsBody ? undefined : body,
       );
     }
     return response;
@@ -1029,7 +1014,7 @@ function helmMetadataForConfig(metadata: ChartMetadata): Record<string, unknown>
 }
 
 function sanitizePushMetadata(metadata: ChartMetadata): ChartMetadata {
-  const sanitize = (value: string): string => value.replace(/\p{White_Space}/gu, " ").replace(/\p{C}/gu, "");
+  const sanitize = sanitizeGoUnicode17;
   return {
     ...metadata,
     name: sanitize(metadata.name),
@@ -1249,6 +1234,13 @@ function isRestrictedIpAddress(host: string): boolean {
 
 function omitAuthorization(headers: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(headers).filter(([name]) => name.toLowerCase() !== "authorization"));
+}
+
+function omitRequestBodyHeaders(headers: Record<string, string>): Record<string, string> {
+  const requestBodyHeaders = new Set([
+    "content-encoding", "content-language", "content-length", "content-location", "content-type", "transfer-encoding",
+  ]);
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !requestBodyHeaders.has(name.toLowerCase())));
 }
 
 async function loadRegistryConfig(configPath: string): Promise<RegistryConfig> {

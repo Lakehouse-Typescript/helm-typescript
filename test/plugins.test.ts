@@ -60,6 +60,84 @@ test("plugin archives use Helm's 1 GiB HTTP response limit", async () => {
   );
 });
 
+test("spills declared plugin responses above the in-memory threshold", async () => {
+  const response = new Response(Buffer.from("abcd"), { headers: { "content-length": "4" } });
+  assert.deepEqual(await readBoundedResponse(response, "https://plugins.example/sample.tgz", 4, 2), Buffer.from("abcd"));
+});
+
+test("spills streamed plugin responses and enforces the limit after spilling", async () => {
+  const temporaryDirectoryPrefix = "helm-plugin-download-";
+  const temporaryDirectoriesBefore = new Set((await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix)));
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(Buffer.from("ab"));
+      controller.enqueue(Buffer.from("cd"));
+      controller.close();
+    },
+  }));
+  assert.deepEqual(await readBoundedResponse(response, "https://plugins.example/sample.tgz", 4, 2), Buffer.from("abcd"));
+
+  let cancelled = false;
+  const oversized = new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(Buffer.from("ab"));
+      controller.enqueue(Buffer.from("cd"));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  }));
+  await assert.rejects(
+    readBoundedResponse(oversized, "https://plugins.example/sample.tgz", 3, 2),
+    /plugin archive exceeds the 3 bytes download limit/u,
+  );
+  assert.equal(cancelled, true);
+  const temporaryDirectoriesAfter = (await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix));
+  assert.deepEqual(temporaryDirectoriesAfter.sort(), [...temporaryDirectoriesBefore].sort());
+});
+
+test("cleans spilled plugin response files when the response stream fails", async () => {
+  const temporaryDirectoryPrefix = "helm-plugin-download-";
+  const temporaryDirectoriesBefore = new Set((await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix)));
+  const failure = new Error("response stream failed");
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(Buffer.from("spill"));
+      queueMicrotask(() => controller.error(failure));
+    },
+  }));
+  await assert.rejects(
+    readBoundedResponse(response, "https://plugins.example/sample.tgz", 10, 2),
+    (error) => error === failure,
+  );
+  const temporaryDirectoriesAfter = (await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix));
+  assert.deepEqual(temporaryDirectoriesAfter.sort(), [...temporaryDirectoriesBefore].sort());
+});
+
+test("spills chunked plugin responses above the default memory threshold", async () => {
+  const temporaryDirectoryPrefix = "helm-plugin-download-";
+  const temporaryDirectoriesBefore = new Set((await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix)));
+  let remaining = 64 * 1024 * 1024 + 1;
+  const chunk = Buffer.alloc(1024 * 1024, 0x5a);
+  const response = new Response(new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (remaining === 0) {
+        controller.close();
+        return;
+      }
+      const size = Math.min(chunk.length, remaining);
+      controller.enqueue(chunk.subarray(0, size));
+      remaining -= size;
+    },
+  }));
+  const downloaded = await readBoundedResponse(response, "https://plugins.example/sample.tgz");
+  assert.equal(downloaded.length, 64 * 1024 * 1024 + 1);
+  assert.equal(downloaded[0], 0x5a);
+  assert.equal(downloaded.at(-1), 0x5a);
+  const temporaryDirectoriesAfter = (await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix));
+  assert.deepEqual(temporaryDirectoriesAfter.sort(), [...temporaryDirectoriesBefore].sort());
+});
+
 function createPluginTarFile(name: string, data: Buffer): Buffer {
   const header = Buffer.alloc(512);
   header.write(name, 0, 100, "utf8");
