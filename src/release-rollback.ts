@@ -1,3 +1,4 @@
+import { runHelmReleaseOperation } from "./error-definitions.js";
 import { isRecord } from "./record.js";
 import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
 import { KubernetesObjectApi, VersionApi } from "@kubernetes/client-node";
@@ -62,6 +63,13 @@ export interface RollbackReleaseResult {
 const systemLabels = new Set(["name", "owner", "status", "version", "createdAt", "modifiedAt"]);
 
 export async function rollbackRelease(
+  options: RollbackReleaseOptions,
+  storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
+): Promise<RollbackReleaseResult> {
+  return runHelmReleaseOperation("rollback", options.signal, () => rollbackReleaseInternal(options, storage));
+}
+
+async function rollbackReleaseInternal(
   options: RollbackReleaseOptions,
   storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
 ): Promise<RollbackReleaseResult> {

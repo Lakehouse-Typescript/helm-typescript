@@ -35,7 +35,7 @@ function reconcileValue(
     for (const key of Object.keys(old)) if (!Object.hasOwn(target, key)) delete result[key];
     for (const [key, value] of Object.entries(target)) {
       Object.defineProperty(result, key, {
-        value: reconcileValue(old[key], value, result[key], key, mergeLists, kind),
+        value: reconcileValue(old[key], value, result[key], field === "" ? key : `${field}.${key}`, mergeLists, kind),
         writable: true, enumerable: true, configurable: true,
       });
     }
@@ -43,7 +43,7 @@ function reconcileValue(
   }
   if (Array.isArray(target) && mergeLists && Array.isArray(live)) {
     const old = Array.isArray(previous) ? previous : [];
-    if (field === "finalizers") {
+    if (/(?:^|\.)metadata\.finalizers$/u.test(field) || (kind === "Node" && field === "spec.podCIDRs")) {
       return [...target, ...live.filter((item) => !target.includes(item) && !old.includes(item))];
     }
     const key = listMergeKey(field, kind);
@@ -54,7 +54,7 @@ function reconcileValue(
       const targetKeys = new Set(target.map(itemKey));
       if (oldByKey.size === old.length && liveByKey.size === live.length && targetKeys.size === target.length) {
         return [
-          ...target.map((item) => reconcileValue(oldByKey.get(itemKey(item)), item, liveByKey.get(itemKey(item)), "", mergeLists, kind)),
+          ...target.map((item) => reconcileValue(oldByKey.get(itemKey(item)), item, liveByKey.get(itemKey(item)), field, mergeLists, kind)),
           ...live.filter((item) => !targetKeys.has(itemKey(item)) && !oldByKey.has(itemKey(item))),
         ];
       }
@@ -63,16 +63,34 @@ function reconcileValue(
   return structuredClone(target);
 }
 
-function listMergeKey(field: string, kind: string): string | undefined {
-  if (["containers", "initContainers", "ephemeralContainers", "env", "volumes", "imagePullSecrets"].includes(field)) return "name";
+function listMergeKey(path: string, kind: string): string | undefined {
+  const field = path.slice(path.lastIndexOf(".") + 1);
+  if ([
+    "containers", "initContainers", "ephemeralContainers", "env", "volumes", "imagePullSecrets",
+    "webhooks", "matchConditions", "variables", "schedulingGates", "resourceClaims", "evictionResponders",
+    "resourceClaimStatuses", "allocatedResourcesStatus",
+  ].includes(field)) return "name";
+  if (field === "secrets" && kind === "ServiceAccount") return "name";
+  if ((field === "drivers" || field === "storageHealth") && kind === "CSINode") return "name";
+  if ((field === "mapping" || field === "overhead") && kind === "Pod") return "name";
+  if ((path === "status.conditions" && conditionKinds.has(kind)) || (field === "addresses" && kind === "Node")) return "type";
+  if (field === "healthConditions") return "status";
+  if (field === "nodeAllocatableResourceClaimStatuses") return "resourceClaimName";
+  if (field === "reservedFor") return "uid";
   if (field === "volumeMounts") return "mountPath";
   if (field === "volumeDevices") return "devicePath";
   if (field === "ports") return kind === "Service" ? "port" : "containerPort";
   if (field === "ownerReferences") return "uid";
-  if (field === "hostAliases") return "ip";
+  if (field === "hostAliases" || field === "hostIPs" || field === "podIPs") return "ip";
   if (field === "topologySpreadConstraints") return "topologyKey";
   return undefined;
 }
+
+const conditionKinds = new Set([
+  "ComponentStatus", "DaemonSet", "Deployment", "DeviceTaintRule", "FlowSchema", "Job", "Namespace", "Node",
+  "PersistentVolumeClaim", "Pod", "PodCertificateRequest", "PodDisruptionBudget", "PriorityLevelConfiguration",
+  "ReplicaSet", "ReplicationController", "Service", "ServiceCIDR", "StatefulSet", "StorageVersionMigration",
+]);
 
 function mergeDifference(live: unknown, desired: unknown): unknown {
   if (isDeepStrictEqual(live, desired)) return undefined;

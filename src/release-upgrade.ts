@@ -1,3 +1,4 @@
+import { runHelmReleaseOperation } from "./error-definitions.js";
 import { isRecord } from "./record.js";
 import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
 import { KubernetesObjectApi, VersionApi } from "@kubernetes/client-node";
@@ -66,6 +67,14 @@ export interface UpgradeChartResult {
 const systemLabels = new Set(["name", "owner", "status", "version", "createdAt", "modifiedAt"]);
 
 export async function upgradeRelease(
+  chart: HelmChart,
+  options: UpgradeChartOptions,
+  storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
+): Promise<UpgradeChartResult> {
+  return runHelmReleaseOperation("upgrade", options.signal, () => upgradeReleaseInternal(chart, options, storage));
+}
+
+async function upgradeReleaseInternal(
   chart: HelmChart,
   options: UpgradeChartOptions,
   storage: WritableReleaseStorage = new KubernetesReleaseStorage(),

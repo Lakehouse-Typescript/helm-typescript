@@ -322,6 +322,7 @@ class OciRegistryClient {
   readonly credentialStores: readonly RegistryConfig[];
   readonly onMessage: ((message: string) => void) | undefined;
   readonly tokenCache = new Map<string, string>();
+  private readonly authorizationCache = new Map<string, string>();
   credentialResult: Promise<RegistryCredential | undefined> | undefined;
 
   constructor(
@@ -604,9 +605,22 @@ class OciRegistryClient {
     body?: string | Buffer,
     fallbackScope = `repository:${this.repository}:${method === "GET" ? "pull" : "pull,push"}`,
   ): Promise<RegistryResponse> {
-    const unauthenticated = await this.request(url, headers, maxBytes, 0, new URL(url).origin, method, body);
+    const origin = new URL(url).origin;
+    const authorizationKey = `${origin}\n${fallbackScope}`;
+    const cachedAuthorization = this.authorizationCache.get(authorizationKey);
+    const rememberAuthorization = (authorization: string, response: RegistryResponse): RegistryResponse => {
+      if (response.statusCode !== 401 && response.statusCode !== 403 && response.statusCode < 500) {
+        this.authorizationCache.set(authorizationKey, authorization);
+      }
+      return response;
+    };
+    const unauthenticated = await this.request(
+      url, cachedAuthorization === undefined ? headers : { ...headers, authorization: cachedAuthorization },
+      maxBytes, 0, origin, method, body,
+    );
     if (unauthenticated.statusCode !== 401) return unauthenticated;
-    if (new URL(unauthenticated.requestUrl).origin !== new URL(url).origin) return unauthenticated;
+    this.authorizationCache.delete(authorizationKey);
+    if (new URL(unauthenticated.requestUrl).origin !== origin) return unauthenticated;
     const challenge = parseAuthChallenges(unauthenticated.headers["www-authenticate"]);
     const bearer = challenge.find((item) => item.scheme === "bearer");
     if (bearer) {
@@ -615,6 +629,7 @@ class OciRegistryClient {
       const authServer = bearer.parameters.realm;
       if (!authServer) throw new Error(`registry returned a Bearer challenge without a realm for ${url}`);
       validateBearerRealm(authServer, this.origin);
+      if (cachedAuthorization !== undefined) this.tokenCache.delete(`${authServer}\n${scope}`);
       let token = credential?.accessToken ?? this.tokenCache.get(`${authServer}\n${scope}`);
       if (!token) {
         token = await this.fetchBearerToken(authServer, bearer.parameters, scope, credential);
@@ -627,19 +642,20 @@ class OciRegistryClient {
         this.tokenCache.set(`${authServer}\n${scope}`, token);
         response = await this.request(url, { ...headers, authorization: `Bearer ${token}` }, maxBytes, 0, new URL(url).origin, method, body);
       }
-      return response;
+      return rememberAuthorization(`Bearer ${token}`, response);
     }
     const basic = challenge.find((item) => item.scheme === "basic");
     if (basic) {
       const credential = await this.getCredential();
       if (credential?.accessToken) {
-        return this.request(url, { ...headers, authorization: `Bearer ${credential.accessToken}` }, maxBytes, 0, new URL(url).origin, method, body);
+        const authorization = `Bearer ${credential.accessToken}`;
+        return rememberAuthorization(authorization, await this.request(url, { ...headers, authorization }, maxBytes, 0, origin, method, body));
       }
       const username = credential?.username;
       const password = credential?.password;
       if (username === undefined || password === undefined) return unauthenticated;
       const authorization = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
-      return this.request(url, { ...headers, authorization }, maxBytes, 0, new URL(url).origin, method, body);
+      return rememberAuthorization(authorization, await this.request(url, { ...headers, authorization }, maxBytes, 0, origin, method, body));
     }
     return unauthenticated;
   }

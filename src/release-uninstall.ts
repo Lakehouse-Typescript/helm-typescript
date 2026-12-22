@@ -1,3 +1,4 @@
+import { runHelmReleaseOperation } from "./error-definitions.js";
 import { isRecord } from "./record.js";
 import { parseHelmYamlDocuments, yamlDocumentValue } from "./yaml.js";
 import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
@@ -44,6 +45,13 @@ export interface UninstallReleaseResult {
 }
 
 export async function uninstallRelease(
+  options: UninstallReleaseOptions,
+  storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
+): Promise<UninstallReleaseResult> {
+  return runHelmReleaseOperation("uninstall", options.signal, () => uninstallReleaseInternal(options, storage));
+}
+
+async function uninstallReleaseInternal(
   options: UninstallReleaseOptions,
   storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
 ): Promise<UninstallReleaseResult> {

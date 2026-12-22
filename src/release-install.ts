@@ -1,3 +1,4 @@
+import { runHelmReleaseOperation } from "./error-definitions.js";
 import { isRecord } from "./record.js";
 import { parseHelmYamlDocuments, yamlDocumentValue } from "./yaml.js";
 import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
@@ -118,6 +119,14 @@ export interface InstallChartOptions extends HelmReleaseStorageOptions {
 }
 
 export async function installChart(
+  chart: HelmChart,
+  options: InstallChartOptions = {},
+  storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
+): Promise<{ readonly release: HelmStoredRelease; readonly output: string }> {
+  return runHelmReleaseOperation("install", options.signal, () => installChartInternal(chart, options, storage));
+}
+
+async function installChartInternal(
   chart: HelmChart,
   options: InstallChartOptions = {},
   storage: WritableReleaseStorage = new KubernetesReleaseStorage(),

@@ -1,1 +1,1 @@
-export { TemplateExecutionError, TemplateParseError } from './error-definitions.js';
+export { HelmOperationError, TemplateExecutionError, TemplateParseError, type HelmReleaseOperation } from './error-definitions.js';

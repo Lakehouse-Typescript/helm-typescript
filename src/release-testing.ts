@@ -1,3 +1,4 @@
+import { runHelmReleaseOperation } from "./error-definitions.js";
 import { isRecord } from "./record.js";
 import { parseHelmYamlDocuments, yamlDocumentValue } from "./yaml.js";
 import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
@@ -32,6 +33,13 @@ export interface ReleaseTestResult {
 }
 
 export async function runReleaseTests(
+  options: ReleaseTestOptions,
+  storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
+): Promise<ReleaseTestResult> {
+  return runHelmReleaseOperation("test", options.signal, () => runReleaseTestsInternal(options, storage));
+}
+
+async function runReleaseTestsInternal(
   options: ReleaseTestOptions,
   storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
 ): Promise<ReleaseTestResult> {

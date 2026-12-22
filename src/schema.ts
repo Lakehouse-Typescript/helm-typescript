@@ -52,10 +52,13 @@ export function validateSingleSchema(
     const schemaUri = isRecord(schema) && typeof schema.$schema === "string" ? schema.$schema : "";
     const Validator = schemaUri.includes("2020-12") ? Ajv2020 : schemaUri.includes("2019-09") ? Ajv2019 : Ajv;
     const ajv = new Validator({ allErrors: true, strict: false, multipleOfPrecision: 12, code: { regExp: compileRe2 } });
+    const normalizedSchema = isRecord(schema) && /^https:\/\/json-schema\.org\/draft-07\/schema#?$/u.test(schemaUri)
+      ? { ...schema, $schema: "http://json-schema.org/draft-07/schema#" }
+      : schema;
     const addFormats = formatsModule.default as unknown as (instance: Ajv) => Ajv;
     addFormats(ajv as unknown as Ajv);
     for (const reference of references.urns) ajv.addSchema(true, reference);
-    const validator = ajv.compile(schema as AnySchema);
+    const validator = ajv.compile(normalizedSchema as AnySchema);
     const normalizedValues = normalizeSchemaValue(values) as Values;
     if (validator(normalizedValues)) return { errors: [] };
     return {

@@ -1,4 +1,5 @@
-import { parseAllDocuments, Scalar, stringify, type Document } from "yaml";
+import { parseAllDocuments, stringify, type Document } from "yaml";
+import { stringifyHelmChartMetadata } from "./helm-yaml-format.js";
 
 export type Values = Record<string, unknown>;
 
@@ -147,18 +148,5 @@ export function stringifyYaml(value: unknown): string {
 }
 
 export function stringifyChartMetadata(metadata: Record<string, unknown>): string {
-  return stringify(quoteChartMetadataValues(metadata), { version: "1.1", sortMapEntries: true, indentSeq: false });
-}
-
-function quoteChartMetadataValues(value: unknown): unknown {
-  if (typeof value === "string" && value.startsWith(">") && !value.includes("\n")) {
-    const scalar = new Scalar(value);
-    scalar.type = Scalar.QUOTE_SINGLE;
-    return scalar;
-  }
-  if (Array.isArray(value)) return value.map(quoteChartMetadataValues);
-  if (value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
-    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, quoteChartMetadataValues(child)]));
-  }
-  return value;
+  return stringifyHelmChartMetadata(metadata);
 }

@@ -9,6 +9,7 @@ import semver from "semver";
 import { loadChart, validateChartMetadata, type ChartMetadata } from "./chart.js";
 import { parseHelmVersion } from "./helm-version.js";
 import { parseYamlDocument } from "./yaml.js";
+import { parseRepositoryYaml } from "./repository-yaml.js";
 import { helmCacheHome, helmConfigHome } from "./helm-paths.js";
 import { invokePluginGetter } from "./plugin-getter.js";
 import type { PluginDirectoryOptions } from "./plugins.js";
@@ -527,9 +528,16 @@ function parseRepositoryIndex(
   options: Pick<RepositoryOperationOptions, "onWarning"> = {},
 ): LoadedRepositoryIndex {
   const content = Buffer.isBuffer(source) ? source.toString("utf8") : source;
-  const parsed = parseYamlDocument(content, sourceName);
+  let parsed: unknown;
+  let strictYaml: boolean;
+  try {
+    parsed = JSON.parse(content) as unknown;
+    strictYaml = false;
+  } catch {
+    parsed = parseRepositoryYaml(content, sourceName);
+    strictYaml = true;
+  }
   if (!isRecord(parsed)) throw new Error(`error loading ${sourceName}: expected a mapping`);
-  const strictYaml = !isValidJsonDocument(content);
   if (strictYaml) assertKnownFields(parsed, repositoryIndexFields, sourceName);
   assertOptionalStringField(parsed, "apiVersion", sourceName);
   assertOptionalTimeField(parsed, "generated", sourceName);
@@ -693,15 +701,6 @@ function assertKnownFields(value: Record<string, unknown>, allowedFields: Readon
     if (!allowedFields.has(field)) {
       throw new Error(`error loading ${sourceName}: error unmarshaling JSON: unknown field ${JSON.stringify(field)}`);
     }
-  }
-}
-
-function isValidJsonDocument(source: string): boolean {
-  try {
-    JSON.parse(source);
-    return true;
-  } catch {
-    return false;
   }
 }
 

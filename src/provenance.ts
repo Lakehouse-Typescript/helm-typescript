@@ -1,11 +1,12 @@
 import { isRecord } from "./record.js";
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
-import { statSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import * as openpgp from "openpgp";
+import { defaultKeyringPath } from "./keyring-path.js";
 import { parseYamlDocument } from "./yaml.js";
+
+export { defaultKeyringPath } from "./keyring-path.js";
 
 export interface ChartVerificationResult {
   readonly signedBy: readonly string[];
@@ -24,24 +25,6 @@ export interface SignProvenanceOptions {
   readonly key?: string;
   readonly passphrase?: string;
   readonly passphraseFetcher?: (keyName: string) => Promise<string>;
-}
-
-export function defaultKeyringPath(): string {
-  const gnupgHome = process.env.GNUPGHOME ?? path.join(os.homedir(), ".gnupg");
-  const legacyKeyring = path.join(gnupgHome, "pubring.gpg");
-  if (pathExistsOrHasNonMissingError(legacyKeyring)) return legacyKeyring;
-  const keybox = path.join(gnupgHome, "pubring.kbx");
-  if (pathExistsOrHasNonMissingError(keybox)) return keybox;
-  return legacyKeyring;
-}
-
-function pathExistsOrHasNonMissingError(filePath: string): boolean {
-  try {
-    statSync(filePath);
-    return true;
-  } catch (error) {
-    return typeof error !== "object" || error === null || !("code" in error) || error.code !== "ENOENT";
-  }
 }
 
 export async function verifyChart(
