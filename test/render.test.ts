@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { loadChart } from "../src/chart.js";
 import { formatRenderedChart, renderChart, renderChartAsync, renderNameTemplate } from "../src/render.js";
+import { parseYamlDocument } from "../src/yaml.js";
 
 test("resolves template DNS lookups through the async chart renderer", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-render-dns-"));
@@ -392,6 +393,45 @@ test("provides Helm Kubernetes API versions and appends explicit versions", asyn
     assert.equal(rendered.get("sample/templates/caps.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: caps\ndata:\n  count: \"60\"\n  first: \"v1\"\n  last: \"apps/v1\"\n  resource: \"true\"\n  helmVersion: \"v4.3.3\"\n  gitTreeState: \"clean\"\n  goVersion: \"go1.27.4\"\n  kubeClientVersion: \"v1.37\"\n  gitVersion: \"v1.37.0\"\n  normalizedVersion: \"v1.37.0\"\n");
     const vendorVersion = (await renderChart(chart, { kubeVersion: "v1.33.4-gke.1245000", apiVersions: ["custom/v1", "custom/v1", "apps/v1"] })).get("sample/templates/caps.yaml");
     assert.match(vendorVersion ?? "", /gitVersion: "v1\.33\.4-gke\.1245000"\n  normalizedVersion: "v1\.33\.4"/u);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("serializes Helm capability structs with Go JSON tags and field order", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-capabilities-json-"));
+  try {
+    await mkdir(path.join(directory, "templates"), { recursive: true });
+    await writeFile(path.join(directory, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.0.0\n");
+    await writeFile(path.join(directory, "templates", "caps.yaml"), [
+      "apiVersion: v1",
+      "kind: ConfigMap",
+      "metadata:",
+      "  name: caps",
+      "data:",
+      "  capabilities: {{ .Capabilities | toJson | quote }}",
+      "  kubeVersion: {{ .Capabilities.KubeVersion | toJson | quote }}",
+      "  helmVersion: {{ .Capabilities.HelmVersion | toJson | quote }}",
+      "  kubeGitVersion: {{ .Capabilities.KubeVersion.GitVersion | quote }}",
+      "  kubeString: {{ .Capabilities.KubeVersion.String | quote }}",
+      "  helmVersionValue: {{ .Capabilities.HelmVersion.Version | quote }}",
+    ].join("\n"));
+
+    const rendered = (await renderChart(await loadChart(directory))).get("sample/templates/caps.yaml");
+    assert.ok(rendered);
+    const document = parseYamlDocument(rendered, "rendered capabilities");
+    assert.ok(document && typeof document === "object" && !Array.isArray(document));
+    const data = (document as Record<string, unknown>).data as Record<string, unknown>;
+    assert.equal(data.kubeVersion, '{"Version":"v1.37.0","Major":"1","Minor":"37"}');
+    assert.equal(data.helmVersion, '{"version":"v4.3.3","git_commit":"cd79a8946f4c14b5c153fe988f14d0b2fe32f11c","git_tree_state":"clean","go_version":"go1.27.4","kube_client_version":"v1.37"}');
+    assert.equal(data.kubeGitVersion, "v1.37.0");
+    assert.equal(data.kubeString, "v1.37.0");
+    assert.equal(data.helmVersionValue, "v4.3.3");
+
+    const capabilities = JSON.parse(String(data.capabilities)) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(capabilities), ["KubeVersion", "APIVersions", "HelmVersion"]);
+    assert.deepEqual(Object.keys(capabilities.KubeVersion as object), ["Version", "Major", "Minor"]);
+    assert.deepEqual(Object.keys(capabilities.HelmVersion as object), ["version", "git_commit", "git_tree_state", "go_version", "kube_client_version"]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

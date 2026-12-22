@@ -7,7 +7,7 @@ import { HELM_VERSION_INFO, parseHelmVersion } from "./helm-version.js";
 import type { ChartDependency, ChartFile, ChartMetadata, HelmChart } from "./chart.js";
 import { mergeChartValues } from "./values.js";
 import type { Values } from "./yaml.js";
-import { TemplateEngine, TemplateExecutionError, TemplateParseError, formatRequiredTemplateString, stringifyHelmYaml, type AsyncTemplateFunction, type TemplateEngineOptions } from "./template-engine.js";
+import { markGoJsonStruct, TemplateEngine, TemplateExecutionError, TemplateParseError, formatRequiredTemplateString, stringifyHelmYaml, type AsyncTemplateFunction, type TemplateEngineOptions } from "./template-engine.js";
 import { parseYamlDocument } from "./yaml.js";
 import { compareUtf8 } from "./string-order.js";
 
@@ -830,19 +830,35 @@ function makeCapabilities(
     ...(serverVersions ?? defaultVersions),
     ...additionalVersions,
   ];
-  return {
-    KubeVersion: {
-      Version: kubeVersion.startsWith("v") ? kubeVersion : `v${kubeVersion}`,
-      GitVersion: kubeVersion.startsWith("v") ? kubeVersion : `v${kubeVersion}`,
-      String: `v${version.major}.${version.minor}.${version.patch}`,
-      Major: String(version.major),
-      Minor: String(version.minor),
-    },
+  const kubeVersionValue = markGoJsonStruct({
+    Version: kubeVersion.startsWith("v") ? kubeVersion : `v${kubeVersion}`,
+    GitVersion: kubeVersion.startsWith("v") ? kubeVersion : `v${kubeVersion}`,
+    String: `v${version.major}.${version.minor}.${version.patch}`,
+    Major: String(version.major),
+    Minor: String(version.minor),
+  }, [
+    ["Version", "Version"],
+    ["Major", "Major"],
+    ["Minor", "Minor"],
+  ]);
+  const helmVersion = markGoJsonStruct({ ...HELM_VERSION_INFO }, [
+    ["Version", "version", true],
+    ["GitCommit", "git_commit", true],
+    ["GitTreeState", "git_tree_state", true],
+    ["GoVersion", "go_version", true],
+    ["KubeClientVersion", "kube_client_version"],
+  ]);
+  return markGoJsonStruct({
+    KubeVersion: kubeVersionValue,
     APIVersions: Object.assign(versions, {
       __templateMethods: { Has: (args: unknown[]) => versions.includes(String(args[0] ?? "")) },
     }),
-    HelmVersion: HELM_VERSION_INFO,
-  };
+    HelmVersion: helmVersion,
+  }, [
+    ["KubeVersion", "KubeVersion"],
+    ["APIVersions", "APIVersions"],
+    ["HelmVersion", "HelmVersion"],
+  ]);
 }
 
 function makeFilesObject(files: readonly ChartFile[]): Record<string, unknown> {
