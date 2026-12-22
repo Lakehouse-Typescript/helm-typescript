@@ -485,6 +485,10 @@ test("validates template function names against the configured function map", ()
     () => engine.add("unknown-function", "{{ if false }}{{ missingFunction }}{{ end }}"),
     (error: unknown) => error instanceof TemplateParseError && error.templateName === "unknown-function" && error.detail === 'function "missingFunction" not defined',
   );
+  assert.throws(
+    () => engine.add("unsupported-to-bool", '{{ toBool "false" }}'),
+    (error: unknown) => error instanceof TemplateParseError && error.templateName === "unsupported-to-bool" && error.detail === 'function "toBool" not defined',
+  );
 
   const custom = new TemplateEngine({ strictFunctionValidation: true, functions: { customFunction: () => "custom" } });
   custom.add("custom-function", "{{ customFunction }}");

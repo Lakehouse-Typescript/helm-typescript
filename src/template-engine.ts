@@ -56,6 +56,18 @@ export interface TemplateEngineOptions {
 
 export type AsyncTemplateFunction = (...args: unknown[]) => unknown | Promise<unknown>;
 
+const goJsonFields: unique symbol = Symbol("goJsonFields");
+type GoJsonFieldMapping = readonly [sourceField: string, jsonField: string, omitEmpty?: boolean];
+type GoJsonSerializable = Record<string, unknown> & { readonly [goJsonFields]?: readonly GoJsonFieldMapping[] };
+
+export function markGoJsonStruct<T extends Record<string, unknown>>(
+  value: T,
+  fields: readonly GoJsonFieldMapping[],
+): T {
+  Object.defineProperty(value, goJsonFields, { value: fields });
+  return value;
+}
+
 export interface AsyncTemplateRenderOptions {
   readonly functions?: Readonly<Record<string, AsyncTemplateFunction>>;
 }
@@ -1118,7 +1130,6 @@ function createFunctionMap(lintMode: boolean): Map<string, Callable> {
   add("toString", (value) => formatTemplateValue(value));
   add("toStrings", (value) => sequence(value).map(formatTemplateValue));
   add("toDecimal", (value) => parseSprigInteger(formatTemplateValue(value), 8) ?? 0n);
-  add("toBool", (value) => isTruthy(value));
   add("ternary", (truthyValue, falseyValue, condition) => requireTemplateBooleanArgument(condition) ? truthyValue : falseyValue);
   add("coalesce", (...values) => values.find((value) => !isEmpty(value)) ?? "");
   add("all", (...values) => values.every(isTruthy));
@@ -1493,7 +1504,7 @@ function rangeIntegerValue(value: unknown): bigint | undefined {
 
 const exactTemplateFunctionArity: Readonly<Record<string, number>> = arityMapFromGroups({
   0: "hello now uuidv4",
-  1: `add1 add1f adler32sum ago atoi b32dec b32enc b64dec b64enc base bcrypt camelcase ceil clean compact deepCopy dir duration durationRound empty ext fail first float64 floor fromJson fromJsonArray fromToml fromYaml fromYamlArray genPrivateKey getHostByName htmlDate initial initials int int64 isAbs kebabcase kindOf last len lower mustCompact mustDeepCopy mustFirst mustFromJson mustInitial mustLast mustRest mustReverse mustToJson mustToPrettyJson mustToRawJson mustToToml mustToYaml mustUniq nospace not osBase osClean osDir osExt osIsAbs randAlpha randAlphaNum randAscii randBytes randNumeric regexQuoteMeta rest reverse semver sha1sum sha256sum sha512sum shuffle snakecase sortAlpha swapcase title toBool toDecimal toJson toPrettyJson toRawJson toString toStrings toToml toYaml toYamlPretty trim typeOf uniq unixEpoch until untitle upper urlJoin urlParse values durationSeconds durationMilliseconds durationMicroseconds durationNanoseconds durationMinutes durationHours durationDays durationWeeks mustToDuration`,
+  1: `add1 add1f adler32sum ago atoi b32dec b32enc b64dec b64enc base bcrypt camelcase ceil clean compact deepCopy dir duration durationRound empty ext fail first float64 floor fromJson fromJsonArray fromToml fromYaml fromYamlArray genPrivateKey getHostByName htmlDate initial initials int int64 isAbs kebabcase kindOf last len lower mustCompact mustDeepCopy mustFirst mustFromJson mustInitial mustLast mustRest mustReverse mustToJson mustToPrettyJson mustToRawJson mustToToml mustToYaml mustUniq nospace not osBase osClean osDir osExt osIsAbs randAlpha randAlphaNum randAscii randBytes randNumeric regexQuoteMeta rest reverse semver sha1sum sha256sum sha512sum shuffle snakecase sortAlpha swapcase title toDecimal toJson toPrettyJson toRawJson toString toStrings toToml toYaml toYamlPretty trim typeOf uniq unixEpoch until untitle upper urlJoin urlParse values durationSeconds durationMilliseconds durationMicroseconds durationNanoseconds durationMinutes durationHours durationDays durationWeeks mustToDuration`,
   2: `abbrev append buildCustomCert chunk contains date dateModify date_modify decryptAES deepEqual div encryptAES genCA get has hasKey hasPrefix hasSuffix htmlDateInZone htpasswd include indent join kindIs lt le gt ge ne mod mustAppend mustChunk mustDateModify mustHas mustPrepend mustPush mustRegexFind mustRegexMatch mustToDate must_date_modify nindent prepend push randInt regexFind regexMatch repeat semverCompare split splitList sub toDate trimAll trimPrefix trimSuffix trimall trunc typeIs typeIsLike unset wrap required durationRoundTo durationTruncateTo tpl`,
   3: `abbrevboth dateInZone date_in_zone genCAWithKey mustRegexFindAll mustRegexReplaceAll mustRegexReplaceAllLiteral mustRegexSplit plural regexFindAll regexReplaceAll regexReplaceAllLiteral regexSplit replace set splitn substr ternary untilStep wrapWith`,
   4: "genSelfSignedCert lookup",
@@ -3326,6 +3337,18 @@ function normalizeTemplateJsonValue(value: unknown, seen = new Map<object, unkno
     return copy;
   }
   if (isRecord(value)) {
+    const fields = (value as GoJsonSerializable)[goJsonFields];
+    if (fields !== undefined) {
+      const copy = Object.create(null) as Record<string, unknown>;
+      seen.set(value, copy);
+      for (const [sourceField, jsonField, omitEmpty] of fields) {
+        if (!Object.hasOwn(value, sourceField)) continue;
+        const fieldValue = value[sourceField];
+        if (omitEmpty && isEmpty(fieldValue)) continue;
+        copy[jsonField] = normalizeTemplateJsonValue(fieldValue, seen);
+      }
+      return copy;
+    }
     const copy = Object.create(null) as Record<string, unknown>;
     for (const key of Object.keys(value).sort(compareUtf8)) copy[key] = normalizeTemplateJsonValue(value[key], seen);
     const sortedCopy = new Proxy(copy, {
