@@ -1,4 +1,5 @@
 import { parseGoNumericLiteral, parseGoRuneLiteral, parseGoStringLiteral } from "./go-literals.js";
+import { isGoUnicode17Decimal, isGoUnicode17Letter } from "./go-unicode.js";
 
 export type TemplateNode = (
   | { readonly kind: "text"; readonly value: string }
@@ -285,9 +286,7 @@ function validateTermVariableScope(term: Term, variables: ReadonlySet<string>): 
     return;
   }
   if (term.kind !== "variable") return;
-  const name = term.value === "$" || term.value.startsWith("$.")
-    ? "$"
-    : /^(\$[\w]+)/u.exec(term.value)?.[1];
+  const name = readTemplateVariable(term.value)?.name;
   if (name && !variables.has(name)) {
     throw new TemplateSyntaxError(`undefined variable ${JSON.stringify(name)}`, term.start ?? 0);
   }
@@ -352,15 +351,7 @@ function validateTermOperatorSyntax(term: Term): void {
 function parseBlock(kind: "if" | "with" | "range", header: string, tokens: TemplateToken[], start: number, rangeDepth: number, headerOffset = 0): { node: TemplateNode; index: number } {
   if (header.trim() === "") throw new TemplateSyntaxError(`missing value for ${kind}`, headerOffset);
   if (kind === "range") {
-    if (/\$[\w]+\s*,\s*$/u.test(header)) throw new TemplateSyntaxError("missing value for range", headerOffset);
-    const comma = header.indexOf(",");
-    if (comma >= 0) {
-      const first = header.slice(0, comma).trim();
-      const second = header.slice(comma + 1).trim();
-      if (/^\$[\w]+$/u.test(first) && second !== "" && !/^\$[\w]+(?:\s*(?::=|=|,|$))/u.test(second)) {
-        throw new TemplateSyntaxError("range can only initialize variables", headerOffset + comma + 1);
-      }
-    }
+    validateRangeVariableHeader(header, headerOffset);
   }
   const { declaration, expression } = parseDeclarationExpression(header, headerOffset, kind);
   const bodyResult = parseNodes(tokens, start, rangeDepth + (kind === "range" ? 1 : 0), false);
@@ -410,14 +401,13 @@ function parseBlock(kind: "if" | "with" | "range", header: string, tokens: Templ
 }
 
 function parseAssignment(source: string, sourceOffset = 0): { name: string; operator: ":=" | "="; expression: Expression } | undefined {
-  const match = /^\s*(\$[\w]+)\s*(:=|=)\s*([\s\S]+)$/u.exec(source);
-  if (!match) return undefined;
-  const expressionSource = match[3] ?? "";
-  const expressionOffset = (match.index ?? 0) + (match[0]?.length ?? 0) - expressionSource.length;
+  const declaration = readVariableDeclaration(source, false);
+  if (!declaration) return undefined;
+  const expressionSource = source.slice(declaration.expressionStart);
   return {
-    name: match[1] ?? "",
-    operator: match[2] as ":=" | "=",
-    expression: parseExpression(expressionSource, sourceOffset + expressionOffset),
+    name: declaration.names[0] ?? "",
+    operator: declaration.operator,
+    expression: parseExpression(expressionSource, sourceOffset + declaration.expressionStart),
   };
 }
 
@@ -426,24 +416,93 @@ function parseDeclarationExpression(
   sourceOffset = 0,
   context?: "if" | "with" | "range",
 ): { declaration?: VariableDeclaration; expression: Expression } {
-  const match = /^\s*((?:\$[\w]+\s*,\s*)*\$[\w]+)\s*(:=|=)\s*([\s\S]*)$/u.exec(source);
-  if (!match) return { expression: parseExpression(source, sourceOffset) };
-  const initializerAndCondition = match[3] ?? "";
+  const declarationHeader = readVariableDeclaration(source, true);
+  if (!declarationHeader) return { expression: parseExpression(source, sourceOffset) };
+  const initializerAndCondition = source.slice(declarationHeader.expressionStart);
   if (initializerAndCondition.trim() === "") {
-    throw new TemplateSyntaxError(`missing value for ${context ?? "command"}`, sourceOffset + (match.index ?? 0));
+    throw new TemplateSyntaxError(`missing value for ${context ?? "command"}`, sourceOffset + declarationHeader.expressionStart);
   }
-  const expressionOffset = sourceOffset + (match.index ?? 0) + (match[0]?.length ?? 0) - initializerAndCondition.length;
-  const names = (match[1] ?? "").split(",").map((name) => name.trim());
+  const names = declarationHeader.names;
   if (context && names.length > (context === "range" ? 2 : 1)) {
     throw new Error(`too many declarations in ${context}`);
   }
   return {
     declaration: {
       names,
-      operator: match[2] as ":=" | "=",
+      operator: declarationHeader.operator,
     },
-    expression: parseExpression(initializerAndCondition, expressionOffset),
+    expression: parseExpression(initializerAndCondition, sourceOffset + declarationHeader.expressionStart),
   };
+}
+
+interface VariableDeclarationHeader {
+  readonly names: string[];
+  readonly operator: ":=" | "=";
+  readonly expressionStart: number;
+}
+
+function readVariableDeclaration(source: string, allowMultiple: boolean): VariableDeclarationHeader | undefined {
+  let cursor = skipTemplateWhitespace(source, 0);
+  const first = readTemplateVariable(source, cursor);
+  if (!first) return undefined;
+  const names = [first.name];
+  cursor = first.end;
+
+  while (allowMultiple) {
+    const commaOffset = skipTemplateWhitespace(source, cursor);
+    if (source[commaOffset] !== ",") break;
+    cursor = skipTemplateWhitespace(source, commaOffset + 1);
+    const next = readTemplateVariable(source, cursor);
+    if (!next) return undefined;
+    names.push(next.name);
+    cursor = next.end;
+  }
+
+  cursor = skipTemplateWhitespace(source, cursor);
+  const operator = source.startsWith(":=", cursor) ? ":=" : source[cursor] === "=" ? "=" : undefined;
+  if (!operator) return undefined;
+  cursor = skipTemplateWhitespace(source, cursor + operator.length);
+  return { names, operator, expressionStart: cursor };
+}
+
+/** @internal */
+export function readTemplateVariable(source: string, start = 0): { name: string; end: number } | undefined {
+  if (source[start] !== "$") return undefined;
+  let end = start + 1;
+  while (end < source.length) {
+    const codePoint = source.codePointAt(end);
+    if (codePoint === undefined) break;
+    const character = String.fromCodePoint(codePoint);
+    if (!isTemplateVariableCharacter(character)) break;
+    end += character.length;
+  }
+  return { name: source.slice(start, end), end };
+}
+
+function validateRangeVariableHeader(header: string, headerOffset: number): void {
+  const firstStart = skipTemplateWhitespace(header, 0);
+  const first = readTemplateVariable(header, firstStart);
+  if (!first) return;
+  const commaOffset = skipTemplateWhitespace(header, first.end);
+  if (header[commaOffset] !== ",") return;
+  const secondStart = skipTemplateWhitespace(header, commaOffset + 1);
+  if (secondStart >= header.length) throw new TemplateSyntaxError("missing value for range", headerOffset);
+  const second = readTemplateVariable(header, secondStart);
+  if (!second) throw new TemplateSyntaxError("range can only initialize variables", headerOffset + commaOffset + 1);
+  const suffixStart = skipTemplateWhitespace(header, second.end);
+  if (suffixStart < header.length && !header.startsWith(":=", suffixStart) && header[suffixStart] !== "=" && header[suffixStart] !== ",") {
+    throw new TemplateSyntaxError("range can only initialize variables", headerOffset + commaOffset + 1);
+  }
+}
+
+function skipTemplateWhitespace(source: string, start: number): number {
+  let cursor = start;
+  while (cursor < source.length && /\s/u.test(source[cursor] ?? "")) cursor += 1;
+  return cursor;
+}
+
+function isTemplateVariableCharacter(character: string): boolean {
+  return isGoUnicode17Letter(character) || isGoUnicode17Decimal(character) || character === "_";
 }
 
 function parseTemplateName(source: string): string {
@@ -629,18 +688,23 @@ function lexExpression(source: string): Lexeme[] {
     const start = index;
     while (index < source.length && !/\s/u.test(source[index] ?? "") && !"()|,;\"'`".includes(source[index] ?? "")) index += 1;
     const raw = source.slice(start, index);
-    if (raw.startsWith("$") || raw.startsWith(".") || /^[\p{L}_]/u.test(raw)) {
+    const firstCodePoint = raw.codePointAt(0);
+    const firstCharacter = firstCodePoint === undefined ? "" : String.fromCodePoint(firstCodePoint);
+    if (raw.startsWith("$") || raw.startsWith(".") || isGoUnicode17Letter(firstCharacter) || raw.startsWith("_")) {
       const firstCharacterOffset = raw.startsWith("$") ? 1 : 0;
       let invalidOffset = -1;
-      for (let offset = firstCharacterOffset; offset < raw.length; offset += 1) {
-        if (!/[\p{L}\p{N}_.]/u.test(raw[offset] ?? "")) {
+      for (let offset = firstCharacterOffset; offset < raw.length;) {
+        const codePoint = raw.codePointAt(offset);
+        const character = codePoint === undefined ? "" : String.fromCodePoint(codePoint);
+        if (!isGoUnicode17Letter(character) && !isGoUnicode17Decimal(character) && character !== "_" && character !== ".") {
           invalidOffset = offset;
           break;
         }
+        offset += character.length;
       }
       if (invalidOffset >= 0) {
-        const character = raw[invalidOffset] ?? "";
         const codePoint = raw.codePointAt(invalidOffset) ?? 0;
+        const character = String.fromCodePoint(codePoint);
         throw new Error(`bad character U+${codePoint.toString(16).toUpperCase().padStart(4, "0")} '${character}'`);
       }
     }

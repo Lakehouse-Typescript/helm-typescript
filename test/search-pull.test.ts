@@ -86,6 +86,96 @@ entries:
   }
 });
 
+test("search repo uses Go RE2 syntax and diagnostics", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-search-regexp-"));
+  const configPath = path.join(root, "repositories.yaml");
+  const cachePath = path.join(root, "cache");
+  const options = { repositoryConfig: configPath, repositoryCache: cachePath, regexp: true };
+  try {
+    await mkdir(cachePath);
+    await writeFile(configPath, "repositories:\n- name: local\n  url: https://charts.example.test\n");
+    await writeFile(path.join(cachePath, "local-index.yaml"), `apiVersion: v1
+entries:
+  sample:
+  - name: sample
+    version: 1.0.0
+    urls: [sample-1.0.0.tgz]
+`);
+
+    const exactName = await searchChartRepositories(["^sample"], options);
+    assert.deepEqual(exactName.map((result) => result.name), ["local/sample"]);
+    await assert.rejects(
+      searchChartRepositories(["["], options),
+      (error: unknown) => error instanceof Error && error.message === "error parsing regexp: missing closing ]: `[`",
+    );
+    await assert.rejects(
+      searchChartRepositories(["(?=sample)"], options),
+      (error: unknown) => error instanceof Error && error.message === "error parsing regexp: invalid or unsupported Perl syntax: `(?=`",
+    );
+
+    const cli = await runNode([
+      cliPath,
+      "search",
+      "repo",
+      "[",
+      "--regexp",
+      "--repository-config",
+      configPath,
+      "--repository-cache",
+      cachePath,
+    ], process.env);
+    assert.equal(cli.status, 1);
+    assert.equal(cli.stderr, "Error: error parsing regexp: missing closing ]: `[`\n");
+
+    await writeFile(path.join(cachePath, "local-index.yaml"), "apiVersion: v1\nentries: {}\n");
+    await assert.rejects(
+      searchChartRepositories(["["], options),
+      (error: unknown) => error instanceof Error && error.message === "error parsing regexp: missing closing ]: `[`",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("search repo uses Go simple Unicode lowercase matching", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-search-unicode-"));
+  const configPath = path.join(root, "repositories.yaml");
+  const cachePath = path.join(root, "cache");
+  const options = { repositoryConfig: configPath, repositoryCache: cachePath };
+  const unicode17Upper = String.fromCodePoint(0xa7ce, 0xa7d2, 0xa7d4, 0x16ea0, 0x16eb8);
+  const unicode17Lower = String.fromCodePoint(0xa7cf, 0xa7d3, 0xa7d5, 0x16ebb, 0x16ed3);
+  const unicode17Printable = String.fromCodePoint(0x323b0);
+  try {
+    await mkdir(cachePath);
+    await writeFile(configPath, "repositories:\n- name: local\n  url: https://charts.example.test\n");
+    await writeFile(path.join(cachePath, "local-index.yaml"), `apiVersion: v1
+entries:
+  sample:
+  - name: sample
+    version: 1.0.0
+    description: İstanbul Σίσυφος ẞeta ${unicode17Upper} ${unicode17Printable}
+    urls: [sample-1.0.0.tgz]
+`);
+
+    const dottedCapitalI = await searchChartRepositories(["istanbul"], options);
+    assert.deepEqual(dottedCapitalI.map((result) => result.name), ["local/sample"]);
+    const capitalSigma = await searchChartRepositories(["ΣΊΣΥΦΟΣ"], options);
+    assert.deepEqual(capitalSigma, []);
+    const decomposedDottedI = await searchChartRepositories(["i\u0307stanbul"], options);
+    assert.deepEqual(decomposedDottedI, []);
+    const sharpS = await searchChartRepositories(["sseta"], options);
+    assert.deepEqual(sharpS, []);
+    const capitalSharpS = await searchChartRepositories(["ßeta"], options);
+    assert.deepEqual(capitalSharpS.map((result) => result.name), ["local/sample"]);
+    const unicode17Letters = await searchChartRepositories([unicode17Lower], options);
+    assert.deepEqual(unicode17Letters.map((result) => result.name), ["local/sample"]);
+    const unicode17Cjk = await searchChartRepositories([unicode17Printable], options);
+    assert.deepEqual(unicode17Cjk.map((result) => result.name), ["local/sample"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("search repo skips invalid chart entries and reports them on stderr", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-search-invalid-index-"));
   const configPath = path.join(root, "repositories.yaml");

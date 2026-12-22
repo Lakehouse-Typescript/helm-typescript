@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { RE2JS } from "re2js";
 import semver from "semver";
 import { parseHelmVersion } from "./helm-version.js";
+import { lowerGoUnicode17 } from "./go-unicode.js";
 import { stringify as stringifyYaml } from "yaml";
 import {
   defaultRepositoryCachePath,
@@ -44,8 +46,11 @@ export async function searchChartRepositories(
   });
   if (repositories.length === 0) throw new Error("no repositories configured");
 
-  const candidates: ChartRepositorySearchResult[] = [];
   const cacheDirectory = path.resolve(options.repositoryCache ?? defaultRepositoryCachePath());
+  const loadedIndexes: Array<{
+    readonly repositoryName: string;
+    readonly entries: Awaited<ReturnType<typeof loadRepositoryIndexFile>>["entries"];
+  }> = [];
   for (const repository of repositories) {
     const indexPath = path.join(cacheDirectory, `${repository.name}-index.yaml`);
     let index;
@@ -58,17 +63,24 @@ export async function searchChartRepositories(
       options.onWarning?.(`repo is corrupt or missing ${JSON.stringify(repository.name)}: ${message}\n`);
       continue;
     }
+    loadedIndexes.push({ repositoryName: repository.name, entries: index.entries });
+  }
 
-    for (const [chartName, rawEntries] of Object.entries(index.entries)) {
-      const entries = rawEntries.filter((entry) => typeof entry.name === "string" && typeof entry.version === "string" && parseHelmVersion(entry.version) !== undefined)
+  const term = terms.join(" ");
+  const matcher = options.regexp && terms.length > 0 ? RE2JS.compile(term) : undefined;
+  const literalTerm = options.regexp ? undefined : lowerGoUnicode17(term);
+  const candidates: ChartRepositorySearchResult[] = [];
+  for (const { repositoryName, entries } of loadedIndexes) {
+    for (const [chartName, rawEntries] of Object.entries(entries)) {
+      const versions = rawEntries.filter((entry) => typeof entry.name === "string" && typeof entry.version === "string" && parseHelmVersion(entry.version) !== undefined)
         .slice()
         .sort((left, right) => semver.rcompare(parseHelmVersion(String(left.version)) ?? "0.0.0", parseHelmVersion(String(right.version)) ?? "0.0.0"));
-      for (const entry of entries) {
-        const fullName = `${repository.name}/${chartName}`;
+      for (const entry of versions) {
+        const fullName = `${repositoryName}/${chartName}`;
         const description = typeof entry.description === "string" ? entry.description : "";
         const keywords = Array.isArray(entry.keywords) ? entry.keywords.filter((keyword): keyword is string => typeof keyword === "string") : [];
         const searchable = `${chartName}\v${fullName}\v${description}\v${keywords.join(" ")}`;
-        const score = searchScore(searchable, terms, options.regexp === true);
+        const score = searchScore(searchable, terms, matcher, literalTerm);
         if (score === undefined || score >= 25) continue;
         candidates.push({
           name: fullName,
@@ -135,19 +147,20 @@ export function formatChartRepositorySearchResults(
   return `${formatRow(headers)}\n${rows.map(formatRow).join("\n")}\n`;
 }
 
-function searchScore(source: string, terms: readonly string[], regexp: boolean): number | undefined {
+function searchScore(
+  source: string,
+  terms: readonly string[],
+  matcher: RE2JS | undefined,
+  literalTerm: string | undefined,
+): number | undefined {
   if (terms.length === 0) return 0;
-  const term = terms.join(" ");
   let matchIndex: number;
-  if (regexp) {
-    let matcher: RegExp;
-    try {
-      matcher = new RegExp(term, "u");
-    } catch {
-      throw new Error(`error parsing regexp: invalid regular expression ${JSON.stringify(term)}`);
-    }
-    matchIndex = matcher.exec(source)?.index ?? -1;
-  } else matchIndex = source.toLocaleLowerCase("en").indexOf(term.toLocaleLowerCase("en"));
+  if (matcher !== undefined) {
+    const match = matcher.matcher(source);
+    matchIndex = match.find() ? match.start() : -1;
+  } else {
+    matchIndex = lowerGoUnicode17(source).indexOf(literalTerm ?? "");
+  }
   if (matchIndex < 0) return undefined;
   let score = 0;
   for (let index = 0; index < matchIndex; index += 1) if (source[index] === "\v") score += 1;

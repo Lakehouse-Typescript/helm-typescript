@@ -4,9 +4,10 @@ import { parseStrvalsInto } from "../src/strvals.js";
 
 test("parses Helm typed scalar, escaped, list, and trailing-comma values", async () => {
   const values: Record<string, unknown> = {};
-  await parseStrvalsInto(values, "truth=true,count=-42,leading=001,escaped=one\\,two,list={a,b},last=ok,", "typed");
+  await parseStrvalsInto(values, "truth=true,foldedFalse=falſe,count=-42,leading=001,escaped=one\\,two,list={a,b},last=ok,", "typed");
   assert.deepEqual(values, {
     truth: true,
+    foldedFalse: false,
     count: -42n,
     leading: "001",
     escaped: "one,two",
@@ -65,10 +66,80 @@ test("loads set-file values from scalar and brace-list paths", async () => {
   assert.deepEqual(values, { files: ["first", "second"], single: "third" });
 });
 
+test("passes empty set-file paths to the file reader like Helm", async () => {
+  const filePaths: string[] = [];
+  await assert.rejects(
+    parseStrvalsInto({}, "empty=", "file", async (filePath) => {
+      filePaths.push(filePath);
+      throw new Error("open : no such file or directory");
+    }),
+    /open : no such file or directory/u,
+  );
+  assert.deepEqual(filePaths, [""]);
+});
+
 test("keeps set-literal commas and escapes in one value", async () => {
   const values: Record<string, unknown> = {};
   await parseStrvalsInto(values, "literal=one\\,two,three={a,b}", "literal");
   assert.deepEqual(values, { literal: "one\\,two,three={a,b}" });
+});
+
+test("parses empty indexed keys and nested literal list values like Helm", async () => {
+  const values: Record<string, unknown> = {};
+  await parseStrvalsInto(values, "empty[0]", "typed");
+  await parseStrvalsInto(values, "literal[0].value=one", "literal");
+  await parseStrvalsInto(values, "nested[0][0]=two", "literal");
+  assert.deepEqual(values, {
+    empty: [],
+    literal: [{ value: "one" }],
+    nested: [["two"]],
+  });
+});
+
+test("rejects empty nested literal map keys like Helm", async () => {
+  await assert.rejects(
+    parseStrvalsInto({}, "name1.=name2", "literal"),
+    /key map "name1" has no value/u,
+  );
+});
+
+test("matches Helm index syntax, bounds, and incomplete-index behavior", async () => {
+  await assert.rejects(
+    parseStrvalsInto({}, "items[no]=value", "typed"),
+    /error parsing index: strconv\.Atoi: parsing "no": invalid syntax/u,
+  );
+  await assert.rejects(
+    parseStrvalsInto({}, "items[9223372036854775808]=value", "typed"),
+    /error parsing index: strconv\.Atoi: parsing "9223372036854775808": value out of range/u,
+  );
+  await assert.rejects(
+    parseStrvalsInto({}, "items[70000]=value", "typed"),
+    /index of 70000 is greater than maximum supported index of 65536/u,
+  );
+
+  const values: Record<string, unknown> = {};
+  await parseStrvalsInto(values, "items[1", "typed");
+  await parseStrvalsInto(values, "nested[0][1", "typed");
+  assert.deepEqual(values, { nested: [] });
+});
+
+test("formats unexpected indexed suffixes like Go", async () => {
+  await assert.rejects(
+    parseStrvalsInto({}, "items[0]name=value", "typed"),
+    /unexpected data at end of array index: \['n' 'a' 'm' 'e'\]/u,
+  );
+  await assert.rejects(
+    parseStrvalsInto({}, "items[0]雪=value", "typed"),
+    /unexpected data at end of array index: \['雪'\]/u,
+  );
+  await assert.rejects(
+    parseStrvalsInto({}, "items[0]\u00a0=value", "typed"),
+    (error) => error instanceof Error && error.message === "unexpected data at end of array index: ['\\u00a0']",
+  );
+  await assert.rejects(
+    parseStrvalsInto({}, "items[0]\u202f=value", "typed"),
+    (error) => error instanceof Error && error.message === "unexpected data at end of array index: ['\\u202f']",
+  );
 });
 
 test("merges JSON object assignments and parses indexed JSON values", async () => {
@@ -82,6 +153,118 @@ test("merges JSON object assignments and parses indexed JSON values", async () =
 
   await parseStrvalsInto(values, '{"outer":{"added":false}}', "json");
   assert.deepEqual(values.outer, { retained: true, replaced: { nested: [1, 2] }, added: false });
+});
+
+test("decodes JSON value prefixes before parsing the remaining keys like Go", async () => {
+  const cases: Array<[string, Record<string, unknown>]> = [
+    ["number=001", { number: 0 }],
+    ["fraction=1x", { fraction: 1 }],
+    ["boolean=truetrue", { boolean: true }],
+    ["nil=nullx", { nil: null }],
+    ["array=[1]x", { array: [1] }],
+    ["object={\"nested\":true}x", { object: { nested: true } }],
+  ];
+  for (const [source, expected] of cases) {
+    const values: Record<string, unknown> = {};
+    await assert.rejects(parseStrvalsInto(values, source, "json"));
+    assert.deepEqual(values, expected, source);
+  }
+
+  const negativeZero: Record<string, unknown> = {};
+  await assert.rejects(parseStrvalsInto(negativeZero, "value=-01", "json"));
+  assert.equal(Object.is(negativeZero.value, -0), true);
+
+  const adjacentValues: Record<string, unknown> = {};
+  await parseStrvalsInto(adjacentValues, "first=1second=2", "json");
+  assert.deepEqual(adjacentValues, { first: 1, second: 2 });
+
+  const indexedValues: Record<string, unknown> = {};
+  await assert.rejects(parseStrvalsInto(indexedValues, "items[1]=001", "json"));
+  assert.deepEqual(indexedValues, { items: [null, 0] });
+
+  const incompleteNumber: Record<string, unknown> = {};
+  await assert.rejects(parseStrvalsInto(incompleteNumber, "number=1e+", "json"), /invalid JSON value/u);
+  assert.deepEqual(incompleteNumber, {});
+});
+
+test("uses Go Unicode whitespace for JSON object detection and value boundaries", async () => {
+  const values: Record<string, unknown> = {};
+  await parseStrvalsInto(values, "\u0085{\"nested\":{\"enabled\":true}}\u0085", "json");
+  await parseStrvalsInto(values, "scalar=\u0085true\u0085", "json");
+  assert.deepEqual(values, { nested: { enabled: true }, scalar: true });
+
+  await assert.rejects(
+    parseStrvalsInto({}, "\ufeff{\"nested\":true}", "json"),
+    /has no value/u,
+  );
+  await assert.rejects(
+    parseStrvalsInto({}, "scalar=\ufefftrue", "json"),
+    /invalid JSON value/u,
+  );
+});
+
+test("rejects JSON number overflow like Helm", async () => {
+  await assert.rejects(
+    parseStrvalsInto({}, "value=1e309", "json"),
+    /json: cannot unmarshal number 1e309 into Go value of type float64/u,
+  );
+  await assert.rejects(
+    parseStrvalsInto({}, 'value={"nested":[1.7976931348623159e308]}', "json"),
+    /json: cannot unmarshal number 1\.7976931348623159e308 into Go value of type float64/u,
+  );
+  await assert.rejects(
+    parseStrvalsInto({}, '{"value":-1e309}', "json"),
+    /failed parsing --set-json data JSON:/u,
+  );
+
+  const values: Record<string, unknown> = {};
+  await parseStrvalsInto(values, "value=1.7976931348623157e308", "json");
+  await parseStrvalsInto(values, 'text="1e309"', "json");
+  assert.equal(values.value, Number.MAX_VALUE);
+  assert.equal(values.text, "1e309");
+});
+
+test("replaces isolated JSON surrogates like Go", async () => {
+  const values: Record<string, unknown> = {};
+  await parseStrvalsInto(values, String.raw`high="\ud800",low="\udc00",pair="\ud83d\ude00",nested={"\ud800":"\udc00"}`, "json");
+  assert.deepEqual(values, {
+    high: "\ufffd",
+    low: "\ufffd",
+    pair: "😀",
+    nested: { "\ufffd": "\ufffd" },
+  });
+
+  const object: Record<string, unknown> = {};
+  await parseStrvalsInto(object, String.raw`{"\ud800":"\udc00"}`, "json");
+  assert.deepEqual(object, { "\ufffd": "\ufffd" });
+});
+
+test("replaces isolated surrogates at the strvals input boundary like Go", async () => {
+  const isolatedSurrogate = String.fromCharCode(0xd800);
+  const normalized = "\ufffd";
+
+  const typed: Record<string, unknown> = {};
+  await parseStrvalsInto(typed, `value=${isolatedSurrogate}`, "typed");
+  assert.deepEqual(typed, { value: normalized });
+
+  const string: Record<string, unknown> = {};
+  await parseStrvalsInto(string, `value=${isolatedSurrogate}`, "string");
+  assert.deepEqual(string, { value: normalized });
+
+  const literal: Record<string, unknown> = {};
+  await parseStrvalsInto(literal, `value=${isolatedSurrogate}`, "literal");
+  assert.deepEqual(literal, { value: normalized });
+
+  const json: Record<string, unknown> = {};
+  await parseStrvalsInto(json, `value=\"${isolatedSurrogate}\"`, "json");
+  assert.deepEqual(json, { value: normalized });
+
+  const filePaths: string[] = [];
+  await parseStrvalsInto({}, `value=${isolatedSurrogate}`, "file", async (filePath) => {
+    filePaths.push(filePath);
+    return "contents";
+  });
+  assert.deepEqual(filePaths, [normalized]);
 });
 
 test("keeps prototype-shaped keys as ordinary values", async () => {

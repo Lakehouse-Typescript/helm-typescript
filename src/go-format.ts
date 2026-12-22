@@ -1,4 +1,5 @@
 import { compareUtf8 } from "./string-order.js";
+import { isGoUnicode17Letter, isGoUnicode17Mark, isGoUnicode17Number, isGoUnicode17Punctuation, isGoUnicode17Symbol } from "./go-unicode.js";
 
 export interface GoPrintfContext {
   readonly formatValue: (value: unknown) => string;
@@ -667,7 +668,8 @@ function integerToRune(value: bigint): string {
 function isGoPrintableRune(codePoint: number): boolean {
   if (codePoint === 0x20) return true;
   const character = String.fromCodePoint(codePoint);
-  return /^[\p{L}\p{M}\p{N}\p{P}\p{S}]$/u.test(character);
+  return isGoUnicode17Letter(character) || isGoUnicode17Mark(character) || isGoUnicode17Number(character) ||
+    isGoUnicode17Punctuation(character) || isGoUnicode17Symbol(character);
 }
 
 function formatQuotedBytes(value: Buffer, flags: PrintfFlags): string {

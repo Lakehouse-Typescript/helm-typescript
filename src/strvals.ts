@@ -1,4 +1,9 @@
 import type { Values } from "./yaml.js";
+import { equalFoldGoUnicode17Ascii, isGoUnicode17Printable } from "./go-unicode.js";
+
+const MAX_STRVAL_INDEX = 65_536;
+const MIN_GO_INT64 = -(1n << 63n);
+const MAX_GO_INT64 = (1n << 63n) - 1n;
 
 export type StrvalsMode = "typed" | "string" | "file" | "json" | "literal";
 export type StrvalsFileReader = (filePath: string) => Promise<string>;
@@ -9,23 +14,30 @@ export async function parseStrvalsInto(
   mode: StrvalsMode,
   readFileValue?: StrvalsFileReader,
 ): Promise<void> {
-  if (mode === "json" && source.trimStart().startsWith("{")) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(source.trim()) as unknown;
-    } catch {
-      throw new Error(`failed parsing --set-json data JSON: ${source}`);
+  const goSource = normalizeGoString(source);
+  if (mode === "json") {
+    const trimmedSource = trimGoSpace(goSource);
+    if (trimmedSource.startsWith("{")) {
+      let parsed: unknown;
+      try {
+        parsed = normalizeGoJsonValue(JSON.parse(trimmedSource) as unknown);
+      } catch {
+        throw new Error(`failed parsing --set-json data JSON: ${source}`);
+      }
+      if (findOverflowingJsonNumber(trimmedSource) !== undefined) {
+        throw new Error(`failed parsing --set-json data JSON: ${source}`);
+      }
+      if (!isRecord(parsed)) throw new Error(`failed parsing --set-json data JSON: ${source}`);
+      mergeMaps(destination, parsed);
+      return;
     }
-    if (!isRecord(parsed)) throw new Error(`failed parsing --set-json data JSON: ${source}`);
-    mergeMaps(destination, parsed);
-    return;
   }
 
   if (mode === "file" && readFileValue === undefined) {
     throw new Error("--set-file requires a file reader");
   }
 
-  await new StrvalsParser(source, destination, mode, readFileValue).parse();
+  await new StrvalsParser(goSource, destination, mode, readFileValue).parse();
 }
 
 class StrvalsParser {
@@ -57,7 +69,9 @@ class StrvalsParser {
         ? this.readJsonValue()
         : await this.readValue();
       setValue(data, key.value, parsed.value);
-      return this.mode === "literal" && parsed.end ? "end" : "continue";
+      if (this.mode === "literal" && key.value === "") return "continue";
+      if (this.mode === "literal" || this.mode === "json") return "continue";
+      return parsed.end && parsed.empty ? "end" : "continue";
     }
 
     if (key.stop === ",") {
@@ -81,10 +95,16 @@ class StrvalsParser {
 
     if (key.stop === "[") {
       const index = this.readIndex();
+      if (index === undefined) return "end";
       const list = this.getOrCreateList(data, key.value);
-      const parsed = await this.readListItem(list, index, nestedNameLevel);
-      setValue(data, key.value, parsed.value);
-      return parsed.end ? "end" : "continue";
+      try {
+        const parsed = await this.readListItem(list, index, nestedNameLevel);
+        setValue(data, key.value, parsed.value);
+        return parsed.end ? "end" : "continue";
+      } catch (error) {
+        setValue(data, key.value, list);
+        throw error;
+      }
     }
 
     throw new Error(`unable to parse key ${JSON.stringify(key.value)}`);
@@ -92,32 +112,32 @@ class StrvalsParser {
 
   private async readListItem(
     list: unknown[],
-    index: number,
+    index: bigint,
     nestedNameLevel: number,
   ): Promise<{ value: unknown[]; end: boolean }> {
-    if (index < 0) throw new Error(`negative ${index} index not allowed`);
-    if (index > 65_536) {
-      throw new Error(`index of ${index} is greater than maximum supported index of 65536`);
-    }
+    if (index < 0n) throw new Error(`negative ${index} index not allowed`);
 
     const item = this.readUntil(new Set(["[", ".", "="]), this.mode !== "literal");
     if (item.value !== "") {
-      throw new Error(`unexpected data at end of array index: ${JSON.stringify(item.value)}`);
+      throw new Error(`unexpected data at end of array index: ${formatGoRuneSlice(item.value)}`);
     }
-    if (item.end) throw new Error("unexpected end of input after array index");
+    if (item.end) return { value: list, end: true };
 
     if (item.stop === "=") {
       const parsed = this.mode === "json"
         ? this.readJsonValue()
         : await this.readValue();
       setIndex(list, index, parsed.value);
-      return { value: list, end: this.mode === "literal" && parsed.end };
+      return { value: list, end: false };
     }
 
     if (item.stop === ".") {
       let inner: Record<string, unknown> = {};
-      if (index < list.length && isRecord(list[index])) inner = list[index];
-      else if (index < list.length) list[index] = inner;
+      if (index < BigInt(list.length)) {
+        const existingIndex = Number(index);
+        if (isRecord(list[existingIndex])) inner = list[existingIndex] as Record<string, unknown>;
+        else list[existingIndex] = inner;
+      }
       const result = await this.parseKey(inner, nestedNameLevel);
       if (result === "continue") setIndex(list, index, inner);
       return { value: list, end: result === "end" };
@@ -125,9 +145,10 @@ class StrvalsParser {
 
     if (item.stop === "[") {
       const nestedIndex = this.readIndex();
+      if (nestedIndex === undefined) return { value: list, end: true };
       let nestedList: unknown[] = [];
-      if (index < list.length) {
-        const existing = list[index];
+      if (index < BigInt(list.length)) {
+        const existing = list[Number(index)];
         if (existing !== null && existing !== undefined) {
           if (!Array.isArray(existing)) {
             throw new Error(`unable to parse key: interface conversion: interface {} is ${goDynamicType(existing)}, not []interface {}`);
@@ -136,25 +157,25 @@ class StrvalsParser {
         }
       }
       const parsed = await this.readListItem(nestedList, nestedIndex, nestedNameLevel);
-      setIndex(list, index, parsed.value);
+      if (!parsed.end) setIndex(list, index, parsed.value);
       return { value: list, end: parsed.end };
     }
 
     throw new Error("unexpected token after array index");
   }
 
-  private async readValue(): Promise<{ value: unknown; end: boolean }> {
+  private async readValue(): Promise<{ value: unknown; end: boolean; empty: boolean }> {
     if (this.mode === "literal") {
       const literal = this.readUntil(new Set(), false);
-      return { value: literal.value, end: true };
+      return { value: literal.value, end: true, empty: false };
     }
 
     if (this.mode !== "json" && this.peek() === "{") {
-      return { value: await this.readValueList(), end: false };
+      return { value: await this.readValueList(), end: false, empty: false };
     }
 
     const raw = this.readUntil(new Set([","]), true);
-    return { value: await this.convertValue(raw.value), end: raw.end };
+    return { value: await this.convertValue(raw.value), end: raw.end, empty: raw.value === "" };
   }
 
   private async readValueList(): Promise<unknown[]> {
@@ -177,14 +198,40 @@ class StrvalsParser {
     return parseTypedValue(value);
   }
 
-  private readJsonValue(): { value: unknown; end: boolean } {
+  private readJsonValue(): { value: unknown; end: boolean; empty: boolean } {
     while (this.peek() !== undefined && isWhitespace(this.peek() ?? "")) this.readCharacter();
-    if (this.peek() === undefined) return { value: null, end: true };
+    if (this.peek() === undefined) return { value: null, end: true, empty: true };
     if (this.peek() === ",") {
       this.readCharacter();
-      return { value: null, end: false };
+      return { value: null, end: false, empty: false };
     }
 
+    const start = this.position;
+    const end = findJsonValueEnd(this.source, start);
+    const sourceValue = end === undefined
+      ? this.readInvalidJsonValue()
+      : this.source.slice(start, end);
+    let value: unknown;
+    try {
+      value = normalizeGoJsonValue(JSON.parse(sourceValue) as unknown);
+    } catch {
+      throw new Error(`invalid JSON value ${JSON.stringify(sourceValue)}`);
+    }
+    const overflowingNumber = findOverflowingJsonNumber(sourceValue);
+    if (overflowingNumber !== undefined) {
+      throw new Error(`json: cannot unmarshal number ${overflowingNumber} into Go value of type float64`);
+    }
+
+    if (end !== undefined) this.position = end;
+    while (this.peek() !== undefined && isWhitespace(this.peek() ?? "")) this.readCharacter();
+    if (this.peek() === ",") {
+      this.readCharacter();
+      return { value, end: false, empty: false };
+    }
+    return { value, end: this.peek() === undefined, empty: false };
+  }
+
+  private readInvalidJsonValue(): string {
     const start = this.position;
     const first = this.peek() ?? "";
     if (first === '"') {
@@ -215,32 +262,18 @@ class StrvalsParser {
     } else {
       while (this.peek() !== undefined && this.peek() !== "," && !isWhitespace(this.peek() ?? "")) this.readCharacter();
     }
-
-    const sourceValue = this.source.slice(start, this.position);
-    let value: unknown;
-    try {
-      value = JSON.parse(sourceValue) as unknown;
-    } catch {
-      throw new Error(`invalid JSON value ${JSON.stringify(sourceValue)}`);
-    }
-
-    while (this.peek() !== undefined && isWhitespace(this.peek() ?? "")) this.readCharacter();
-    if (this.peek() === ",") {
-      this.readCharacter();
-      return { value, end: false };
-    }
-    return { value, end: this.peek() === undefined };
+    return this.source.slice(start, this.position);
   }
 
-  private readIndex(): number {
+  private readIndex(): bigint | undefined {
     const raw = this.readUntil(new Set(["]"]), false);
-    if (raw.stop !== "]") throw new Error("error parsing index: unexpected end of input");
+    if (raw.stop !== "]") return undefined;
     if (!/^[+-]?\d+$/u.test(raw.value)) {
-      throw new Error(`error parsing index: invalid syntax ${JSON.stringify(raw.value)}`);
+      throw new Error(`error parsing index: strconv.Atoi: parsing ${quoteGoString(raw.value)}: invalid syntax`);
     }
-    const index = Number(raw.value);
-    if (!Number.isSafeInteger(index)) {
-      throw new Error(`error parsing index: value out of range ${JSON.stringify(raw.value)}`);
+    const index = BigInt(raw.value);
+    if (index < MIN_GO_INT64 || index > MAX_GO_INT64) {
+      throw new Error(`error parsing index: strconv.Atoi: parsing ${quoteGoString(raw.value)}: value out of range`);
     }
     return index;
   }
@@ -294,10 +327,9 @@ class StrvalsParser {
 }
 
 function parseTypedValue(value: string): unknown {
-  const normalized = value.toLowerCase();
-  if (normalized === "true") return true;
-  if (normalized === "false") return false;
-  if (normalized === "null") return null;
+  if (equalFoldGoUnicode17Ascii(value, "true")) return true;
+  if (equalFoldGoUnicode17Ascii(value, "false")) return false;
+  if (equalFoldGoUnicode17Ascii(value, "null")) return null;
   if (value === "0") return 0n;
   if (value !== "" && value[0] !== "0" && /^[+-]?\d+$/u.test(value)) {
     try {
@@ -314,9 +346,14 @@ function setValue(data: Record<string, unknown>, key: string, value: unknown): v
   if (key !== "") Object.defineProperty(data, key, { value, writable: true, configurable: true, enumerable: true });
 }
 
-function setIndex(list: unknown[], index: number, value: unknown): void {
-  while (list.length <= index) list.push(null);
-  list[index] = value;
+function setIndex(list: unknown[], index: bigint, value: unknown): void {
+  if (index < 0n) throw new Error(`negative ${index} index not allowed`);
+  if (index > BigInt(MAX_STRVAL_INDEX)) {
+    throw new Error(`index of ${index} is greater than maximum supported index of ${MAX_STRVAL_INDEX}`);
+  }
+  const numericIndex = Number(index);
+  while (list.length <= numericIndex) list.push(null);
+  list[numericIndex] = value;
 }
 
 function mergeMaps(destination: Values, overrides: Record<string, unknown>): void {
@@ -342,5 +379,176 @@ function goDynamicType(value: unknown): string {
 }
 
 function isWhitespace(value: string): boolean {
-  return /^\s$/u.test(value);
+  return isGoSpace(value.codePointAt(0) ?? -1);
+}
+
+function trimGoSpace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end) {
+    const codePoint = value.codePointAt(start);
+    if (codePoint === undefined || !isGoSpace(codePoint)) break;
+    start += codePoint > 0xffff ? 2 : 1;
+  }
+  while (end > start) {
+    const codePoint = value.codePointAt(end - 1);
+    if (codePoint === undefined || !isGoSpace(codePoint)) break;
+    end -= 1;
+  }
+  return value.slice(start, end);
+}
+
+function isGoSpace(codePoint: number): boolean {
+  return codePoint >= 0x09 && codePoint <= 0x0d
+    || codePoint === 0x20
+    || codePoint === 0x85
+    || codePoint === 0xa0
+    || codePoint === 0x1680
+    || codePoint >= 0x2000 && codePoint <= 0x200a
+    || codePoint === 0x2028
+    || codePoint === 0x2029
+    || codePoint === 0x202f
+    || codePoint === 0x205f
+    || codePoint === 0x3000;
+}
+
+function findJsonValueEnd(source: string, start: number): number | undefined {
+  const first = source[start];
+  if (first === '"') {
+    let escaped = false;
+    for (let index = start + 1; index < source.length; index += 1) {
+      const character = source[index];
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === '"') return index + 1;
+    }
+    return undefined;
+  }
+
+  if (first === "{" || first === "[") {
+    const closers: string[] = [first === "{" ? "}" : "]"];
+    let inString = false;
+    let escaped = false;
+    for (let index = start + 1; index < source.length; index += 1) {
+      const character = source[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === '"') inString = false;
+      } else if (character === '"') inString = true;
+      else if (character === "{") closers.push("}");
+      else if (character === "[") closers.push("]");
+      else if (character === "}" || character === "]") {
+        if (closers.at(-1) !== character) return index + 1;
+        closers.pop();
+        if (closers.length === 0) return index + 1;
+      }
+    }
+    return undefined;
+  }
+
+  for (const literal of ["true", "false", "null"]) {
+    if (source.startsWith(literal, start)) return start + literal.length;
+  }
+
+  const numberMatch = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/u.exec(source.slice(start));
+  const number = numberMatch?.[0];
+  if (number === undefined) return undefined;
+  const end = start + number.length;
+  const next = source[end];
+  if (next === "." || next === "e" || next === "E") return undefined;
+  return end;
+}
+
+function findOverflowingJsonNumber(source: string): string | undefined {
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '"') {
+      inString = true;
+      continue;
+    }
+    if (character !== "-" && !(character !== undefined && character >= "0" && character <= "9")) continue;
+    const match = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/u.exec(source.slice(index));
+    const number = match?.[0];
+    if (number === undefined) continue;
+    if (!Number.isFinite(Number(number))) return number;
+    index += number.length - 1;
+  }
+  return undefined;
+}
+
+function normalizeGoJsonValue(value: unknown): unknown {
+  if (typeof value === "string") return normalizeGoJsonString(value);
+  if (Array.isArray(value)) return value.map(normalizeGoJsonValue);
+  if (!isRecord(value)) return value;
+
+  const result: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    setValue(result, normalizeGoJsonString(key), normalizeGoJsonValue(item));
+  }
+  return result;
+}
+
+function normalizeGoJsonString(value: string): string {
+  return normalizeGoString(value);
+}
+
+function normalizeGoString(value: string): string {
+  let result = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const codeUnit = value.charCodeAt(index);
+    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
+      const nextCodeUnit = value.charCodeAt(index + 1);
+      if (nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff) {
+        result += value.slice(index, index + 2);
+        index += 1;
+      } else {
+        result += "\ufffd";
+      }
+    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
+      result += "\ufffd";
+    } else {
+      result += value[index] ?? "";
+    }
+  }
+  return result;
+}
+
+function formatGoRuneSlice(value: string): string {
+  return `[${Array.from(value, (character) => `'${escapeGoQuotedRune(character, "'")}'`).join(" ")}]`;
+}
+
+function quoteGoString(value: string): string {
+  return `"${Array.from(value, (character) => escapeGoQuotedRune(character, '"')).join("")}"`;
+}
+
+function escapeGoQuotedRune(character: string, quote: "'" | '"'): string {
+  if (character === "\\") return "\\\\";
+  if (character === quote) return `\\${character}`;
+  const escapedControl = new Map([
+    ["\u0007", "\\a"],
+    ["\b", "\\b"],
+    ["\t", "\\t"],
+    ["\n", "\\n"],
+    ["\v", "\\v"],
+    ["\f", "\\f"],
+    ["\r", "\\r"],
+  ]).get(character);
+  if (escapedControl !== undefined) return escapedControl;
+
+  const codePoint = character.codePointAt(0) ?? 0;
+  if (codePoint < 0x20 || codePoint === 0x7f) return `\\x${codePoint.toString(16).padStart(2, "0")}`;
+  if (character !== " " && (!isGoUnicode17Printable(character) || /^\p{Z}$/u.test(character))) {
+    const digits = codePoint.toString(16).padStart(codePoint <= 0xffff ? 4 : 8, "0");
+    return codePoint <= 0xffff ? `\\u${digits}` : `\\U${digits}`;
+  }
+  return character;
 }

@@ -209,6 +209,37 @@ test("matches Sprig word casing and initials behavior", () => {
   assert.equal(engine.render("sprig-word-strings", {}), "http_20x_ok|duration_2m3s|bld4_floor_3rd|hello.world|foo___bar|http-20x-ok|duration-2m3s|hello.world|foo---bar|AǄ|Foo.Bar-Baz|ǅ|J|Ãf|fb");
 });
 
+test("template identifiers and casing follow Go Unicode 17", () => {
+  const engine = new TemplateEngine();
+  const unicode17Letter = String.fromCodePoint(0x323b0);
+  const unicode17Decimal = String.fromCodePoint(0x11de0);
+  const greekSimpleUpper = String.fromCodePoint(0x1f80);
+  const unicode17Upper = String.fromCodePoint(0xa7ce);
+  const unicode17Lower = String.fromCodePoint(0xa7cf);
+  engine.add(
+    "unicode17",
+    `{{ $${unicode17Letter} := "ok" }}{{ $${unicode17Letter} }}|{{ $${unicode17Decimal} := "decimal" }}{{ $${unicode17Decimal} }}|{{ $${unicode17Letter} := dict "value" "field" }}{{ $${unicode17Letter}.value }}|{{ upper "${greekSimpleUpper}" }}|{{ upper "${unicode17Lower}" }}|{{ lower "${unicode17Upper}" }}`,
+  );
+
+  assert.equal(
+    engine.render("unicode17", {}),
+    `ok|decimal|field|${String.fromCodePoint(0x1f88)}|${unicode17Upper}|${unicode17Lower}`,
+  );
+
+  engine.add("unicode17-range", `{{ range $${unicode17Letter} := list "range" }}{{ $${unicode17Letter} }}{{ end }}`);
+  assert.equal(engine.render("unicode17-range", {}), "range");
+  assert.throws(() => engine.add("undefined-unicode17-variable", `{{ $${unicode17Letter} }}`), /undefined variable.*\$/u);
+
+  const unicodeNumber = String.fromCodePoint(0x2160);
+  assert.throws(() => engine.add("unicode-number-is-not-a-template-digit", `{{ $${unicodeNumber} := "invalid" }}`), /bad character U\+2160/u);
+});
+
+test("allows Go template root variable declarations to shadow the initial root", () => {
+  const engine = new TemplateEngine();
+  engine.add("shadow-root", `{{ $ := dict "name" "bound" }}{{ $.name }}`);
+  assert.equal(engine.render("shadow-root", { name: "root" }), "bound");
+});
+
 test("matches Sprig Unicode trimming and byte-oriented whitespace deletion", () => {
   const engine = new TemplateEngine();
   engine.add("sprig-whitespace", '{{ trim "\\u0085\\u00a0 x \\u0085" }}|{{ trim "\\ufeffx\\ufeff" }}|{{ trimAll "😀!" "😀😀x😀!!" }}|{{ trimSuffix "" "abc" }}|{{ nospace "\\u00a0x\\u0085" }}|{{ nospace "A \\t\\nB" }}|{{ nospace "\\u2000x\\u2000" }}');
@@ -673,10 +704,10 @@ test("matches Go truthiness for NaN and byte slices", () => {
 
 test("matches Go HTML, JavaScript, and URL-query escaping helpers", () => {
   const engine = new TemplateEngine();
-  engine.add("escaping", `{{ html "<a&\\\"'" }}|{{ js "a b/\\\"'&<>=" }}|{{ urlquery "a b+c&/!" }}`);
+  engine.add("escaping", `{{ html "<a&\\\"'" }}|{{ js "a b/\\\"'&<>=" }}|{{ urlquery "a b+c&/!" }}|{{ js "a\\u00a0b\\u2000c" }}`);
   assert.equal(
     engine.render("escaping", {}),
-    `&lt;a&amp;&#34;&#39;|a b/\\\"\\'\\u0026\\u003C\\u003E\\u003D|a+b%2Bc%26%2F%21`,
+    `&lt;a&amp;&#34;&#39;|a b/\\\"\\'\\u0026\\u003C\\u003E\\u003D|a+b%2Bc%26%2F%21|a\\u00A0b\\u2000c`,
   );
 });
 

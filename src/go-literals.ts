@@ -1,3 +1,5 @@
+import { isGoUnicode17Decimal, isGoUnicode17Letter } from "./go-unicode.js";
+
 export type GoNumericLiteral =
   | { readonly kind: "int" | "uint64"; readonly value: bigint }
   | { readonly kind: "float64"; readonly value: number }
@@ -187,7 +189,7 @@ function scanNumber(source: string, start: number): ScannedNumber {
 }
 
 function isGoAlphaNumeric(value: string | undefined): boolean {
-  return value !== undefined && /^[\p{L}\p{N}_]$/u.test(value);
+  return value !== undefined && (isGoUnicode17Letter(value) || isGoUnicode17Decimal(value) || value === "_");
 }
 
 function parseGoScalar(source: string): GoNumericLiteral {

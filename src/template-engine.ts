@@ -25,8 +25,23 @@ import { addGoDateDuration, formatGoDate, parseGoDate } from "./go-time.js";
 import { parseYamlDocument } from "./yaml.js";
 import { compareUtf8 } from "./string-order.js";
 import { formatGoFloatValue, formatGoPrintf } from "./go-format.js";
+import {
+  isGoUnicode17Decimal,
+  isGoUnicode17Letter,
+  isGoUnicode17Lowercase,
+  isGoUnicode17Mark,
+  isGoUnicode17Number,
+  isGoUnicode17Printable,
+  isGoUnicode17Punctuation,
+  isGoUnicode17Space,
+  isGoUnicode17Symbol,
+  isGoUnicode17Titlecase,
+  isGoUnicode17Uppercase,
+  lowerGoUnicode17,
+  upperGoUnicode17,
+} from "./go-unicode.js";
 import { GoStringLiteralValue } from "./go-literals.js";
-import { parseTemplate, TemplateSyntaxError, type Expression, type TemplateNode, type Term, type VariableDeclaration } from "./template-syntax.js";
+import { parseTemplate, readTemplateVariable, TemplateSyntaxError, type Expression, type TemplateNode, type Term, type VariableDeclaration } from "./template-syntax.js";
 import { TemplateExecutionError, TemplateParseError } from './error-definitions.js';
 
 
@@ -407,14 +422,12 @@ export class TemplateEngine {
   }
 
   private evaluateVariable(source: string, context: Context): unknown {
-    if (source === "$") return context.root;
-    if (source.startsWith("$.")) return this.selectPath(context.root, source.slice(2).split("."), context);
-    const match = /^(\$[\w]+)([\s\S]*)$/u.exec(source);
+    const match = readTemplateVariable(source);
     if (!match) throw new Error(`invalid template variable ${JSON.stringify(source)}`);
-    const variable = match[1] ?? "";
+    const variable = match.name;
     let value = findVariable(context.scope, variable);
     if (value === missingVariable) throw new Error(`undefined variable ${JSON.stringify(variable)}`);
-    const remainder = match[2] ?? "";
+    const remainder = source.slice(match.end);
     if (remainder.startsWith(".")) {
       for (const field of remainder.slice(1).split(".")) value = selectField(value, field, context, this.strict);
     }
@@ -2733,7 +2746,7 @@ function escapeJavaScriptString(value: string): string {
     else if (character === "&") output += "\\u0026";
     else if (character === "=") output += "\\u003D";
     else if (codePoint < 0x20) output += `\\u${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
-    else if (!/^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]$/u.test(character)) {
+    else if (!isGoUnicode17Printable(character)) {
       output += `\\u${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
     } else output += character;
   }
@@ -2835,17 +2848,15 @@ function abbreviateBoth(offsetValue: number, widthValue: number, value: unknown)
 }
 
 function goUnicodeCase(value: string, direction: "lower" | "upper"): string {
-  return [...value].map((character) => goUnicodeSimpleCase(character, direction)).join("");
+  return direction === "lower" ? lowerGoUnicode17(value) : upperGoUnicode17(value);
 }
 
 function goUnicodeSimpleCase(character: string, direction: "lower" | "upper"): string {
-  if (direction === "lower" && character === "İ") return "i";
-  const converted = direction === "upper" ? character.toUpperCase() : character.toLowerCase();
-  return [...converted].length === 1 ? converted : character;
+  return direction === "lower" ? lowerGoUnicode17(character) : upperGoUnicode17(character);
 }
 
 function goUnicodeTitleCase(character: string): string {
-  if (/^\p{Lt}$/u.test(character)) return character;
+  if (isGoUnicode17Titlecase(character)) return character;
   const titlecaseLetters: Readonly<Record<string, string>> = {
     "Ǆ": "ǅ",
     "ǆ": "ǅ",
@@ -2860,19 +2871,19 @@ function goUnicodeTitleCase(character: string): string {
 }
 
 function isGoUnicodeSpace(character: string): boolean {
-  return /^\p{White_Space}$/u.test(character);
+  return isGoUnicode17Space(character);
 }
 
 function isGoUpper(character: string): boolean {
-  return /^\p{Lu}$/u.test(character);
+  return isGoUnicode17Uppercase(character);
 }
 
 function isGoLower(character: string): boolean {
-  return /^\p{Ll}$/u.test(character);
+  return isGoUnicode17Lowercase(character);
 }
 
 function isGoTitle(character: string): boolean {
-  return /^\p{Lt}$/u.test(character);
+  return isGoUnicode17Titlecase(character);
 }
 
 function sprigTitle(value: string): string {
@@ -2893,7 +2904,7 @@ function isGoTitleSeparator(character: string): boolean {
       || (codePoint >= 0x61 && codePoint <= 0x7a)
       || codePoint === 0x5f);
   }
-  if (/^[\p{L}\p{Nd}]$/u.test(character)) return false;
+  if (isGoUnicode17Letter(character) || isGoUnicode17Decimal(character)) return false;
   return isGoUnicodeSpace(character);
 }
 
@@ -3087,9 +3098,9 @@ function nextXStringsWord(characters: string[]): XStringsWord {
   const first = characters[0] ?? "";
   let type: XStringsWordType;
   const isConnector = (character: string): boolean => character === "-" || character === "_" || isGoUnicodeSpace(character);
-  const isAlphabet = (character: string): boolean => /^\p{L}$/u.test(character) && !isCjkLetter(character);
-  const isNumber = (character: string): boolean => /^\p{N}$/u.test(character);
-  const isPunctuation = (character: string): boolean => /^\p{P}$/u.test(character);
+  const isAlphabet = (character: string): boolean => isGoUnicode17Letter(character) && !isCjkLetter(character);
+  const isNumber = (character: string): boolean => isGoUnicode17Number(character);
+  const isPunctuation = (character: string): boolean => isGoUnicode17Punctuation(character);
 
   if (isConnector(first)) {
     type = "connector";
@@ -3668,7 +3679,7 @@ function expandGoRegexReplacement(
       const codePoint = template.codePointAt(nameEnd);
       if (codePoint === undefined) break;
       const character = String.fromCodePoint(codePoint);
-      if (!/^[\p{L}\p{N}_]$/u.test(character)) break;
+      if (!isGoUnicode17Letter(character) && !isGoUnicode17Decimal(character) && character !== "_") break;
       nameEnd += character.length;
     }
     if (nameEnd === nameStart || (braced && template[nameEnd] !== "}")) {
