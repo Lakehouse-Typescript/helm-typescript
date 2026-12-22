@@ -174,6 +174,14 @@ test("decodes JSON value prefixes before parsing the remaining keys like Go", as
   await assert.rejects(parseStrvalsInto(negativeZero, "value=-01", "json"));
   assert.equal(Object.is(negativeZero.value, -0), true);
 
+  const completedExponent: Record<string, unknown> = {};
+  await assert.rejects(parseStrvalsInto(completedExponent, "value=1e2e", "json"));
+  assert.deepEqual(completedExponent, { value: 100 });
+
+  const completedFraction: Record<string, unknown> = {};
+  await parseStrvalsInto(completedFraction, "value=0.1..", "json");
+  assert.deepEqual(completedFraction, { value: 0.1 });
+
   const adjacentValues: Record<string, unknown> = {};
   await parseStrvalsInto(adjacentValues, "first=1second=2", "json");
   assert.deepEqual(adjacentValues, { first: 1, second: 2 });

@@ -456,7 +456,10 @@ function findJsonValueEnd(source: string, start: number): number | undefined {
   if (number === undefined) return undefined;
   const end = start + number.length;
   const next = source[end];
-  if (next === "." || next === "e" || next === "E") return undefined;
+  const hasFraction = number.includes(".");
+  const hasExponent = number.includes("e") || number.includes("E");
+  if ((next === "." && !hasFraction && !hasExponent)
+    || ((next === "e" || next === "E") && !hasExponent)) return undefined;
   return end;
 }
 
