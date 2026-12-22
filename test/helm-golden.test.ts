@@ -40,6 +40,16 @@ test("matches Helm's YAML scalar formatting", () => {
   assert.equal(stringifyHelmYaml("x\u000eY"), '"x\\x0EY"');
   assert.equal(stringifyHelmYaml("a\t\\x0a"), '"a\\t\\\\x0a"');
   assert.equal(stringifyHelmYaml("a' "), "'a'' '");
+  assert.equal(stringifyHelmYaml("\u0085start"), "' start'");
+  assert.equal(stringifyHelmYaml("a\u0085\u0085b"), "|-\n  a\n  b");
+  assert.equal(stringifyHelmYaml("x\u2028y"), "'x\u2028  y'");
+  assert.equal(stringifyHelmYaml("x\u2028 y"), '"x\\L y"');
+  assert.equal(stringifyHelmYaml("\uFEFFstart"), '"\\uFEFF\\x73\\x74\\x61\\x72\\x74"');
+  assert.equal(stringifyHelmYaml("x\uFEFFy"), '"x\\uFEFFy"');
+  assert.equal(stringifyHelmYaml("x\u{1fffe}y"), '"x\\U0001FFFEy"');
+  assert.equal(stringifyHelmYaml("x\u007fy", false, false), "");
+  assert.equal(stringifyHelmYaml("\uFFFE", false, false), "");
+  assert.throws(() => stringifyHelmYaml("x\u0080y"), /yaml: control characters are not allowed/u);
   assert.equal(stringifyHelmYaml("a: b's"), "'a: b''s'");
   assert.equal(stringifyHelmYaml("[x]:$1"), "'[x]:$1'");
   assert.equal(stringifyHelmYaml("yes"), '"yes"');
