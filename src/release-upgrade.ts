@@ -410,7 +410,7 @@ function mergeReleaseLabels(current: Readonly<Record<string, string>>, desired: 
   const merged = userLabels(current);
   for (const [name, value] of Object.entries(desired)) {
     if (value === "null") delete merged[name];
-    else merged[name] = value;
+    else Object.defineProperty(merged, name, { value, writable: true, enumerable: true, configurable: true });
   }
   return merged;
 }

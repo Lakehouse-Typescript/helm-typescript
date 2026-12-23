@@ -1029,7 +1029,7 @@ function createFunctionMap(lintMode: boolean): Map<string, Callable> {
   add("set", (value, key, item) => {
     const mapping = requireTemplateMapArgument(value);
     if (mapping === undefined) throw new Error("assignment to entry in nil map");
-    mapping[formatRequiredTemplateString(key)] = item;
+    setTemplateMapValue(mapping, formatRequiredTemplateString(key), item);
     return mapping;
   });
   add("unset", (value, key) => {
@@ -2670,7 +2670,7 @@ function cloneTemplateValue<T>(value: T, seen = new Map<object, unknown>()): T {
   }
   const copy = Object.create(Object.getPrototypeOf(value)) as Record<string, unknown>;
   seen.set(value, copy);
-  for (const [key, item] of Object.entries(value)) copy[key] = cloneTemplateValue(item, seen);
+  for (const [key, item] of Object.entries(value)) setTemplateMapValue(copy, key, cloneTemplateValue(item, seen));
   return copy as T;
 }
 
@@ -3276,8 +3276,12 @@ function sprigInitials(value: string): string {
 function makeDictionary(values: unknown[]): Record<string, unknown> {
   if (values.length % 2 !== 0) throw new Error("dict expects an even number of arguments");
   const result: Record<string, unknown> = {};
-  for (let index = 0; index < values.length; index += 2) result[String(values[index])] = values[index + 1];
+  for (let index = 0; index < values.length; index += 2) setTemplateMapValue(result, String(values[index]), values[index + 1]);
   return result;
+}
+
+function setTemplateMapValue(mapping: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(mapping, key, { value, writable: true, enumerable: true, configurable: true });
 }
 
 function mergeMaps(values: unknown[], overwrite: boolean): Record<string, unknown> {
@@ -3306,22 +3310,22 @@ function mergeTemplateMapsInto(
 
   for (const [key, sourceValue] of Object.entries(source)) {
     const destinationHasKey = Object.hasOwn(destination, key);
-    const destinationValue = destination[key];
+    const destinationValue = destinationHasKey ? destination[key] : undefined;
     if (sourceValue === null || sourceValue === undefined) {
-      if (overwrite) destination[key] = sourceValue;
+      if (overwrite) setTemplateMapValue(destination, key, sourceValue);
       continue;
     }
 
     if (isRecord(sourceValue) && isRecord(destinationValue)) {
       if (Object.keys(sourceValue).length === 0 && Object.keys(destinationValue).length === 0) {
-        destination[key] = sourceValue;
+        setTemplateMapValue(destination, key, sourceValue);
       } else {
         mergeTemplateMapsInto(destinationValue, sourceValue, overwrite, visited);
       }
       continue;
     }
 
-    if (overwrite || !destinationHasKey || isTemplateMergeZeroValue(destinationValue)) destination[key] = sourceValue;
+    if (overwrite || !destinationHasKey || isTemplateMergeZeroValue(destinationValue)) setTemplateMapValue(destination, key, sourceValue);
   }
 }
 

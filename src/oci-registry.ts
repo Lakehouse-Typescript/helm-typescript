@@ -1062,7 +1062,9 @@ function sortedStringRecord(value: Readonly<Record<string, string>>): Record<str
 function generatePushAnnotations(metadata: ChartMetadata, creationTime: string): Record<string, string> {
   const annotations: Record<string, string> = {};
   const add = (key: string, value: unknown): void => {
-    if (typeof value === "string" && value.trim() !== "") annotations[key] = value;
+    if (typeof value === "string" && value.trim() !== "") {
+      Object.defineProperty(annotations, key, { value, writable: true, enumerable: true, configurable: true });
+    }
   };
   add("org.opencontainers.image.description", metadata.description);
   add("org.opencontainers.image.title", metadata.name);
@@ -1080,7 +1082,7 @@ function generatePushAnnotations(metadata: ChartMetadata, creationTime: string):
   }
   for (const [key, value] of Object.entries(metadata.annotations ?? {})) {
     if (key === "org.opencontainers.image.version" || key === "org.opencontainers.image.title") continue;
-    annotations[key] = value;
+    Object.defineProperty(annotations, key, { value, writable: true, enumerable: true, configurable: true });
   }
   return sortedStringRecord(annotations);
 }
@@ -1340,7 +1342,12 @@ async function storeRegistryCredential(configPath: string, registry: string, use
   }
   if (username.includes(":")) throw new Error("bad credential format: colons(:) are not allowed in username");
   const auths = { ...(isRecord(document.auths) ? document.auths : {}) };
-  auths[registryStorageKey(registry)] = { auth: Buffer.from(`${username}:${password}`).toString("base64") };
+  Object.defineProperty(auths, registryStorageKey(registry), {
+    value: { auth: Buffer.from(`${username}:${password}`).toString("base64") },
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
   document.auths = sortRecord(auths);
   await writeRegistryConfigDocument(configPath, document);
 }

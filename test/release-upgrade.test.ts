@@ -201,11 +201,13 @@ test("upgrades a release, runs upgrade hooks, removes obsolete resources, and pr
       labels: { team: "ops" },
     }, { namespace: "demo" });
 
+    const labels = JSON.parse('{"__proto__":"platform"}') as Record<string, string>;
+    labels.team = "platform";
     const result = await upgradeRelease(newChart, {
       releaseName: "sample",
       namespace: "demo",
       kubeConfig,
-      labels: { team: "platform" },
+      labels,
       colorMode: "never",
     }, storage);
 
@@ -213,7 +215,7 @@ test("upgrades a release, runs upgrade hooks, removes obsolete resources, and pr
     assert.equal(result.release.status, "deployed");
     assert.equal(result.release.chartVersion, "2.0.0");
     assert.deepEqual(result.release.config, { message: "stored" });
-    assert.deepEqual(result.release.labels, { team: "platform" });
+    assert.deepEqual(result.release.labels, JSON.parse('{"__proto__":"platform","team":"platform"}') as Record<string, string>);
     assert.equal((resources.get("existing")?.data as Record<string, unknown> | undefined)?.message, "stored");
     assert.ok(resources.has("fresh"));
     assert.equal(resources.has("obsolete"), false);

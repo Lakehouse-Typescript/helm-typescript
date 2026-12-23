@@ -291,8 +291,12 @@ export async function indexChartRepository(options: IndexRepositoryOptions): Pro
       created: quotedLocalTimestamp(new Date()),
       digest: createHash("sha256").update(await readFile(archivePath)).digest("hex"),
     };
-    entries[chart.metadata.name] ??= [];
-    entries[chart.metadata.name]?.push(entry);
+    let chartEntries = entries[chart.metadata.name];
+    if (!Object.hasOwn(entries, chart.metadata.name)) {
+      chartEntries = [];
+      setRepositoryEntries(entries, chart.metadata.name, chartEntries);
+    }
+    chartEntries?.push(entry);
   }
 
   if (options.merge) {
@@ -306,7 +310,12 @@ export async function indexChartRepository(options: IndexRepositoryOptions): Pro
     }
     if (existing) {
       for (const [name, charts] of Object.entries(existing.entries)) {
-        const target = entries[name] ?? (entries[name] = []);
+        let target = entries[name];
+        if (!Object.hasOwn(entries, name)) {
+          target = [];
+          setRepositoryEntries(entries, name, target);
+        }
+        if (!target) continue;
         for (const chart of charts) {
           if (!target.some((candidate) => candidate.version === chart.version)) target.push(chart);
         }
@@ -564,7 +573,7 @@ function parseRepositoryIndex(
   const entries: Record<string, Record<string, unknown>[]> = {};
   for (const [name, value] of Object.entries(rawEntries)) {
     if (value === null) {
-      entries[name] = [];
+      setRepositoryEntries(entries, name, []);
       continue;
     }
     if (!Array.isArray(value)) throw new Error(`error loading ${sourceName}: chart entries for ${JSON.stringify(name)} must be a list`);
@@ -596,7 +605,7 @@ function parseRepositoryIndex(
       validEntries.push({ ...entry, ...metadata });
     }
     validEntries.sort(compareRepositoryVersionsDescending);
-    entries[name] = validEntries;
+    setRepositoryEntries(entries, name, validEntries);
   }
   return {
     ...parsed,
@@ -604,6 +613,14 @@ function parseRepositoryIndex(
     entries,
     ...(typeof parsed.generated === "string" ? { generated: parsed.generated } : {}),
   };
+}
+
+function setRepositoryEntries(
+  entries: Record<string, Record<string, unknown>[]>,
+  name: string,
+  charts: Record<string, unknown>[],
+): void {
+  Object.defineProperty(entries, name, { value: charts, writable: true, enumerable: true, configurable: true });
 }
 
 function compareRepositoryVersionsDescending(left: Record<string, unknown>, right: Record<string, unknown>): number {

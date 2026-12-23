@@ -97,6 +97,7 @@ test("push serializes Helm metadata fields and protects OCI title and version an
       "appVersion: 3.2.1",
       "deprecated: true",
       "annotations:",
+      '  "__proto__": proto-value',
       "  org.opencontainers.image.title: custom-title",
       "  org.opencontainers.image.version: 99.0.0",
       "  com.example.z: z-value",
@@ -129,11 +130,14 @@ test("push serializes Helm metadata fields and protects OCI title and version an
       appVersion: "3.2.1",
       deprecated: true,
       annotations: {
-        "com.example.a": "a-value",
-        "com.example.z": "z-value",
-        "org.opencontainers.image.title": "custom-title",
-        "org.opencontainers.image.version": "99.0.0",
-      },
+        ...Object.fromEntries([
+          ["__proto__", "proto-value"],
+          ["com.example.a", "a-value"],
+          ["com.example.z", "z-value"],
+          ["org.opencontainers.image.title", "custom-title"],
+          ["org.opencontainers.image.version", "99.0.0"],
+        ]),
+      } as Record<string, string>,
       kubeVersion: ">=1.27.0",
       type: "application",
     }).replace(/>/gu, "\\u003e");
@@ -143,6 +147,8 @@ test("push serializes Helm metadata fields and protects OCI title and version an
     assert.equal(manifest.annotations["org.opencontainers.image.source"], "https://example.test/source");
     assert.equal(manifest.annotations["org.opencontainers.image.authors"], "Maintainer One (maintainer@example.test)");
     assert.equal(manifest.annotations["com.example.a"], "a-value");
+    assert.equal(Object.hasOwn(manifest.annotations, "__proto__"), true);
+    assert.equal(manifest.annotations["__proto__"], "proto-value");
   } finally {
     await close(registry.server);
     await rm(root, { recursive: true, force: true });

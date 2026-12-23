@@ -253,7 +253,7 @@ function collectChartTemplates(
     const declaration = resolved.declaration;
     if (declaration && !dependencyEnabled(declaration, values)) continue;
     const dependencyName = resolved.name;
-    const override = values[dependencyName];
+    const override = getOwnRecordValue(values, dependencyName);
     if (override !== undefined && !isRecord(override)) {
       throw new Error(`type mismatch on chart dependency ${JSON.stringify(dependencyName)}: expected a mapping`);
     }
@@ -266,7 +266,7 @@ function collectChartTemplates(
       commonContext,
       dependencyEntries,
     );
-    subcharts[dependencyName] = childContext;
+    setOwnRecordValue(subcharts, dependencyName, childContext);
   }
 
   output.push(...ownEntries, ...dependencyEntries);
@@ -288,7 +288,7 @@ function collectChartCrds(chart: HelmChart, values: Values, fullPath: string, ou
     const declaration = resolved.declaration;
     if (declaration && !dependencyEnabled(declaration, values)) continue;
     const dependencyName = resolved.name;
-    const overrides = values[dependencyName];
+    const overrides = getOwnRecordValue(values, dependencyName);
     if (overrides !== undefined && !isRecord(overrides)) {
       throw new Error(`type mismatch on chart dependency ${JSON.stringify(dependencyName)}: expected a mapping`);
     }
@@ -339,13 +339,13 @@ function prepareChartDefaults(
   for (const resolved of resolveChartDependencies(chart)) {
     const declaration = resolved.declaration;
     const dependencyName = resolved.name;
-    const activationChild = activation[dependencyName];
+    const activationChild = getOwnRecordValue(activation, dependencyName);
     if (activationChild !== undefined && !isRecord(activationChild)) {
       throw new Error(`type mismatch on chart dependency ${JSON.stringify(dependencyName)}: expected a mapping`);
     }
     if (declaration && !dependencyEnabled(declaration, activation)) continue;
 
-    const defaultChild = defaults[dependencyName];
+    const defaultChild = getOwnRecordValue(defaults, dependencyName);
     if (defaultChild !== undefined && !isRecord(defaultChild)) {
       throw new Error(`type mismatch on chart dependency ${JSON.stringify(dependencyName)}: expected a mapping`);
     }
@@ -356,7 +356,7 @@ function prepareChartDefaults(
       isRecord(defaults.global) ? defaults.global : {},
       isRecord(activation.global) ? activation.global : {},
     );
-    defaults[dependencyName] = childDefaults.values;
+    setOwnRecordValue(defaults, dependencyName, childDefaults.values);
     dependencies.set(dependencyName, childDefaults);
     if (declaration) {
       const importedValues = importDependencyValues(declaration, childDefaults.values);
@@ -386,8 +386,8 @@ function coalescePreparedChartValues(
     const declaration = resolved.declaration;
     const dependencyName = resolved.name;
     if (declaration && !dependencyEnabled(declaration, values)) continue;
-    const userValue = overrides[dependencyName];
-    const currentValue = values[dependencyName];
+    const userValue = getOwnRecordValue(overrides, dependencyName);
+    const currentValue = getOwnRecordValue(values, dependencyName);
     const defaultedNullOverride = userValue === null && preparedDefaults.defaultKeys.has(dependencyName);
     if ((userValue !== undefined && !defaultedNullOverride && !isRecord(userValue)) || (currentValue !== undefined && !isRecord(currentValue))) {
       throw new Error(`type mismatch on chart dependency ${JSON.stringify(dependencyName)}: expected a mapping`);
@@ -395,12 +395,12 @@ function coalescePreparedChartValues(
     const childDefaults = preparedDefaults.dependencies.get(dependencyName);
     if (!childDefaults) continue;
     const parentGlobal = isRecord(values.global) ? values.global : {};
-    values[dependencyName] = coalescePreparedChartValues(
+    setOwnRecordValue(values, dependencyName, coalescePreparedChartValues(
       resolved.chart,
       childDefaults,
       isRecord(userValue) ? userValue : {},
       parentGlobal,
-    );
+    ));
   }
 
   return values;
@@ -508,9 +508,17 @@ function withoutNullValues(values: Values): Values {
   const result: Values = {};
   for (const [key, value] of Object.entries(values)) {
     if (value === null) continue;
-    result[key] = isRecord(value) ? withoutNullValues(value) : Array.isArray(value) ? value.map((item) => isRecord(item) ? withoutNullValues(item) : item) : structuredClone(value);
+    setOwnRecordValue(result, key, isRecord(value) ? withoutNullValues(value) : Array.isArray(value) ? value.map((item) => isRecord(item) ? withoutNullValues(item) : item) : structuredClone(value));
   }
   return result;
+}
+
+function getOwnRecordValue(record: Values, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function setOwnRecordValue(record: Values, key: string, value: unknown): void {
+  Object.defineProperty(record, key, { value, writable: true, enumerable: true, configurable: true });
 }
 
 function isChartDependency(value: unknown): value is ChartDependency {

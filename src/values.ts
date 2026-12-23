@@ -7,11 +7,8 @@ export function mergeChartValues(defaults: Values, overrides: Values = {}): Valu
 export function mergeUserValues(previous: Values, overrides: Values): Values {
   const result = structuredClone(previous);
   for (const [key, value] of Object.entries(overrides)) {
-    const existing = result[key];
-    Object.defineProperty(result, key, {
-      value: isValues(existing) && isValues(value) ? mergeUserValues(existing, value) : structuredClone(value),
-      writable: true, enumerable: true, configurable: true,
-    });
+    const existing = Object.hasOwn(result, key) ? result[key] : undefined;
+    setOwnValue(result, key, isValues(existing) && isValues(value) ? mergeUserValues(existing, value) : structuredClone(value));
   }
   return result;
 }
@@ -21,7 +18,7 @@ function mergeMaps(defaults: Values, overrides: Values): Values {
 
   for (const [key, value] of Object.entries(defaults)) {
     if (value === null) continue;
-    result[key] = cloneValue(value);
+    setOwnValue(result, key, cloneValue(value));
   }
 
   for (const [key, override] of Object.entries(overrides)) {
@@ -30,11 +27,11 @@ function mergeMaps(defaults: Values, overrides: Values): Values {
       continue;
     }
 
-    const defaultValue = defaults[key];
+    const defaultValue = Object.hasOwn(defaults, key) ? defaults[key] : undefined;
     if (isValues(defaultValue) && isValues(override)) {
-      result[key] = mergeMaps(defaultValue, override);
+      setOwnValue(result, key, mergeMaps(defaultValue, override));
     } else {
-      result[key] = cloneValue(override);
+      setOwnValue(result, key, cloneValue(override));
     }
   }
 
@@ -45,10 +42,14 @@ function cloneValue<T>(value: T): T {
   if (Array.isArray(value)) return value.map((item) => cloneValue(item)) as T;
   if (isValues(value)) {
     const copy: Values = {};
-    for (const [key, child] of Object.entries(value)) copy[key] = cloneValue(child);
+    for (const [key, child] of Object.entries(value)) setOwnValue(copy, key, cloneValue(child));
     return copy as T;
   }
   return value;
+}
+
+function setOwnValue(target: Values, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
 }
 
 function isValues(value: unknown): value is Values {

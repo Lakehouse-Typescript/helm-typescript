@@ -7,10 +7,19 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { parseReleaseLabels } from "../src/cli-labels.js";
 import { packageChart } from "../src/package.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const provenanceFixtureDirectory = fileURLToPath(new URL("../../test/fixtures/provenance/", import.meta.url));
+
+test("release labels preserve prototype-named keys as own values", () => {
+  const labels = parseReleaseLabels("__proto__=helm,team=platform,__proto__=final");
+  assert.equal(Object.getPrototypeOf(labels), Object.prototype);
+  assert.equal(Object.hasOwn(labels, "__proto__"), true);
+  assert.equal(labels["__proto__"], "final");
+  assert.equal(labels.team, "platform");
+});
 
 test("prints command help and version information", () => {
   const help = execFileSync(process.execPath, [cliPath, "--help"], { encoding: "utf8" });
@@ -1234,15 +1243,33 @@ test("template merges value flags in Helm precedence order", async () => {
   }
 });
 
-test("template reports an empty set-file path like Helm", async () => {
+test("template keeps a terminal empty set-file value like Helm", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-cli-set-file-"));
   try {
     await mkdir(path.join(directory, "templates"));
     await writeFile(path.join(directory, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.2.3\n");
+    await writeFile(path.join(directory, "templates", "values.yaml"), "{{ toJson .Values }}\n");
     const result = spawnSync(process.execPath, [cliPath, "template", "demo", directory, "--set-file", "empty="], { encoding: "utf8" });
-    assert.equal(result.status, 1);
-    assert.equal(result.stdout, "");
-    assert.equal(result.stderr, "Error: failed parsing --set-file data: open : no such file or directory\n");
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /\{"empty":""\}/u);
+    assert.equal(result.stderr, "");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("template preserves prototype-shaped chart values like Helm", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-cli-proto-values-"));
+  try {
+    await mkdir(path.join(directory, "templates"));
+    await writeFile(path.join(directory, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.2.3\n");
+    await writeFile(path.join(directory, "values.yaml"), '{"__proto__":{"polluted":true,"nested":{"before":1}}}\n');
+    await writeFile(path.join(directory, "override.yaml"), '{"__proto__":{"also":true,"nested":{"after":2}}}\n');
+    await writeFile(path.join(directory, "templates", "values.yaml"), "{{ toJson .Values }}\n");
+    const result = spawnSync(process.execPath, [cliPath, "template", "demo", directory, "-f", path.join(directory, "values.yaml"), "-f", path.join(directory, "override.yaml")], { encoding: "utf8" });
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /\{"__proto__":\{"also":true,"nested":\{"after":2,"before":1\},"polluted":true\}\}/u);
+    assert.equal(result.stderr, "");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

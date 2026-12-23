@@ -85,12 +85,17 @@ class StrvalsParser {
         throw new Error("value name nested level is greater than maximum supported nested level of 30");
       }
       const inner = this.getOrCreateMapping(data, key.value);
-      const result = await this.parseKey(inner, nestedNameLevel);
-      if (result === "continue" && Object.keys(inner).length === 0) {
-        throw new Error(`key map ${JSON.stringify(key.value)} has no value`);
+      try {
+        const result = await this.parseKey(inner, nestedNameLevel);
+        if (result === "continue" && Object.keys(inner).length === 0) {
+          throw new Error(`key map ${JSON.stringify(key.value)} has no value`);
+        }
+        if (Object.keys(inner).length > 0) setValue(data, key.value, inner);
+        return result;
+      } catch (error) {
+        if (Object.keys(inner).length > 0) setValue(data, key.value, inner);
+        throw error;
       }
-      if (Object.keys(inner).length > 0) setValue(data, key.value, inner);
-      return result;
     }
 
     if (key.stop === "[") {
@@ -172,6 +177,10 @@ class StrvalsParser {
 
     if (this.mode !== "json" && this.peek() === "{") {
       return { value: await this.readValueList(), end: false, empty: false };
+    }
+
+    if (this.mode === "file" && this.position === this.source.length) {
+      return { value: "", end: true, empty: true };
     }
 
     const raw = this.readUntil(new Set([","]), true);

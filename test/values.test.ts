@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeChartValues } from "../src/values.js";
+import { mergeChartValues, mergeUserValues } from "../src/values.js";
 
 test("user values replace scalars and arrays and merge mappings", () => {
   const defaults = {
@@ -40,4 +40,19 @@ test("mappings can replace scalar defaults and scalar values can replace mapping
     feature: { mode: "safe" },
     config: false,
   });
+});
+
+test("preserves prototype-shaped values as own keys during merges", () => {
+  const defaults = JSON.parse('{"__proto__":{"retained":true,"nested":{"before":1}},"outer":{"__proto__":{"retained":true}}}') as Record<string, unknown>;
+  const overrides = JSON.parse('{"__proto__":{"nested":{"after":2},"override":true},"outer":{"__proto__":{"override":true}}}') as Record<string, unknown>;
+  const expected = JSON.parse('{"__proto__":{"retained":true,"nested":{"before":1,"after":2},"override":true},"outer":{"__proto__":{"retained":true,"override":true}}}') as Record<string, unknown>;
+
+  for (const merged of [mergeChartValues(defaults, overrides), mergeUserValues(defaults, overrides)]) {
+    assert.deepEqual(merged, expected);
+    assert.equal(Object.hasOwn(merged, "__proto__"), true);
+    assert.equal(Object.getPrototypeOf(merged), Object.prototype);
+    assert.ok(typeof merged.outer === "object" && merged.outer !== null);
+    assert.equal(Object.hasOwn(merged.outer, "__proto__"), true);
+    assert.equal(Object.getPrototypeOf(merged.outer), Object.prototype);
+  }
 });

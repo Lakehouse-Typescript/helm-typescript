@@ -1086,6 +1086,17 @@ test("matches Helm JSON escaping and map-independent deep equality", () => {
   assert.equal(engine.render("json-root-types", {}), "<nil>|json: cannot unmarshal number into Go value of type map[string]interface {}|0|json: cannot unmarshal object into Go value of type []interface {}");
 });
 
+test("preserves prototype-shaped keys in template maps without polluting objects", () => {
+  const engine = new TemplateEngine();
+  engine.add("prototype-shaped-maps", '{{- $source := dict "__proto__" (dict "polluted" true) -}}{{- $value := dict -}}{{- $_ := set $value "__proto__" (get $source "__proto__") -}}{{- $copy := deepCopy $value -}}{{- $merged := mergeOverwrite (dict) $copy -}}{{ toJson $merged }}');
+  try {
+    assert.equal(engine.render("prototype-shaped-maps", {}), '{"__proto__":{"polluted":true}}');
+    assert.equal(Object.hasOwn(Object.prototype, "polluted"), false);
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "polluted");
+  }
+});
+
 test("sorts JSON map keys by Go string order, including numeric and Unicode keys", () => {
   const engine = new TemplateEngine();
   engine.add("json-key-order", '{{ toJson (dict "z" 1 "é" 2 "🙂" 3 "10" "ten" "2" "two" "a" 4 "nested" (dict "z" 2 "a" 1)) }}');

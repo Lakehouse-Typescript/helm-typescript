@@ -554,6 +554,7 @@ test("SQL release storage creates, updates, lists, and deletes releases in Postg
   const options = { namespace: `helm-typescript-${process.pid}` };
   const name = `test-${randomUUID().slice(0, 8)}`;
   const longName = `long-${randomUUID().replaceAll("-", "")}${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+  const pendingLabels = JSON.parse('{"__proto__":"runtime","team":"runtime"}') as Record<string, string>;
   const pending: HelmReleaseStorageRecord = {
     name,
     namespace: options.namespace,
@@ -563,12 +564,15 @@ test("SQL release storage creates, updates, lists, and deletes releases in Postg
     chart: { metadata: { name: "sample", version: "1.2.3", appVersion: "4.5.6" }, values: {}, dependencies: [] },
     config: { replicas: 2 },
     manifest: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: sample\n",
-    labels: { team: "runtime" },
+    labels: pendingLabels,
   };
   try {
     await storage.create(pending, options);
     await assert.rejects(storage.create(pending, options), /already exists/u);
-    assert.equal((await storage.list(options)).find((release) => release.name === name)?.status, "pending-install");
+    const listedPending = (await storage.list(options)).find((release) => release.name === name);
+    assert.equal(listedPending?.status, "pending-install");
+    assert.equal(Object.hasOwn(listedPending?.labels ?? {}, "__proto__"), true);
+    assert.equal(listedPending?.labels["__proto__"], "runtime");
 
     await storage.update({ ...pending, status: "deployed", labels: { team: "platform", environment: "test" } }, options);
     const allReleases = await storage.list({ allNamespaces: true });

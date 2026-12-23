@@ -284,7 +284,9 @@ export class KubernetesReleaseStorage implements WritableReleaseStorage {
       const releaseKey = `${String(label.release_namespace)}\u0000${String(label.release_key)}`;
       const labels = customLabels.get(releaseKey) ?? {};
       const labelName = String(label.key);
-      if (!SQL_SYSTEM_LABELS.has(labelName)) labels[labelName] = String(label.value);
+      if (!SQL_SYSTEM_LABELS.has(labelName)) {
+        Object.defineProperty(labels, labelName, { value: String(label.value), writable: true, enumerable: true, configurable: true });
+      }
       customLabels.set(releaseKey, labels);
     }
 

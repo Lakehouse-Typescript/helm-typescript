@@ -185,6 +185,32 @@ test("repository index includes packaged chart metadata, URLs, and archive diges
   }
 });
 
+test("repository index preserves prototype-named chart entries", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-repository-prototype-key-"));
+  const chartPath = path.join(root, "chart-source");
+  const repositoryPath = path.join(root, "repository");
+  try {
+    await mkdir(path.join(chartPath, "templates"), { recursive: true });
+    await mkdir(repositoryPath);
+    await writeFile(path.join(chartPath, "Chart.yaml"), "apiVersion: v2\nname: __proto__\nversion: 1.0.0\n");
+    await writeFile(path.join(chartPath, "values.yaml"), "{}\n");
+    const archivePath = await packageChart(chartPath, { destination: repositoryPath });
+    const indexPath = await indexChartRepository({ directory: repositoryPath, json: true });
+    const index = JSON.parse(await readFile(indexPath, "utf8")) as {
+      entries: Record<string, readonly Record<string, unknown>[]>;
+    };
+    assert.equal(Object.hasOwn(index.entries, "__proto__"), true);
+    assert.equal(index.entries["__proto__"]?.[0]?.name, "__proto__");
+
+    const loaded = await loadRepositoryIndexFile(await readFile(indexPath, "utf8"), indexPath);
+    assert.equal(Object.hasOwn(loaded.entries, "__proto__"), true);
+    assert.equal(loaded.entries["__proto__"]?.[0]?.name, "__proto__");
+    assert.equal(path.basename(archivePath), "__proto__-1.0.0.tgz");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("repository indexes accept an absent entries mapping and initialize missing merge files", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-repository-index-merge-"));
   const repositoryPath = path.join(root, "repository");
@@ -197,6 +223,9 @@ test("repository indexes accept an absent entries mapping and initialize missing
     assert.deepEqual(nullEntries.entries, {});
     const futureIndexApi = await loadRepositoryIndexFile("apiVersion: v2\nentries: {}\n", "future index API");
     assert.equal(futureIndexApi.apiVersion, "v2");
+    const inheritedKey = await loadRepositoryIndexFile('{"apiVersion":"v1","entries":{"__proto__":null}}', "prototype key index");
+    assert.equal(Object.hasOwn(inheritedKey.entries, "__proto__"), true);
+    assert.deepEqual(inheritedKey.entries["__proto__"], []);
 
     const warnings: string[] = [];
     const validated = await loadRepositoryIndexFile(`apiVersion: v1

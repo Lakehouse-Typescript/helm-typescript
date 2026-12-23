@@ -38,6 +38,7 @@ import { defaultKeyringPath, signProvenanceBytes, verifyChart } from "./provenan
 import { getHelmEnvironment, type HelmEnvironmentOptions } from "./environment.js";
 import { parseStrvalsInto, type StrvalsMode } from "./strvals.js";
 import { parseHelmVersion } from "./helm-version.js";
+import { parseReleaseLabels } from "./cli-labels.js";
 import { formatToolVersion, TOOL_VERSION_INFO } from "./package-version.js";
 import { createKubernetesLookup, getReleaseNameValidationError, installChart, parseResources, validateInstallResources, type HelmWaitSetting, type InstallChartOptions } from "./release-install.js";
 import { upgradeRelease, type UpgradeChartOptions } from "./release-upgrade.js";
@@ -2247,16 +2248,6 @@ function requireAtMostCommandArgumentCount(actualCount: number, command: string,
   throw new Error(`"${command}" accepts at most ${maximumCount} ${noun}\n\nUsage:  ${usage}`);
 }
 
-function parseReleaseLabels(value: string): Record<string, string> {
-  const labels: Record<string, string> = {};
-  for (const entry of value.split(",")) {
-    const separator = entry.indexOf("=");
-    if (separator <= 0) throw new Error(`invalid label value: ${JSON.stringify(entry)}`);
-    labels[entry.slice(0, separator)] = entry.slice(separator + 1);
-  }
-  return labels;
-}
-
 function parseGetArguments(args: readonly string[], subcommand: GetSubcommand): GetCommandOptions {
   const valueOptions = subcommand === "values";
   return parseReleaseCommandArguments(args, {
@@ -3978,7 +3969,7 @@ function writeChartSchemaDebugLogs(chart: HelmChart, values: Values): void {
       const dependencyName = isRecord(declaration) && typeof declaration.alias === "string" && declaration.alias !== ""
         ? declaration.alias
         : dependency.metadata.name;
-      const dependencyValues = currentValues[dependencyName];
+      const dependencyValues = Object.hasOwn(currentValues, dependencyName) ? currentValues[dependencyName] : undefined;
       if (isRecord(dependencyValues)) writeChart(dependency, dependencyValues);
     }
   };
@@ -4020,9 +4011,9 @@ function validateRenderedYaml(rendered: ReadonlyMap<string, string>): string | u
 function mergeInputValues(base: Values, overrides: Values): Values {
   const result: Values = { ...base };
   for (const [key, value] of Object.entries(overrides)) {
-    const existing = result[key];
-    if (isRecord(existing) && isRecord(value)) result[key] = mergeInputValues(existing, value);
-    else result[key] = structuredClone(value);
+    const existing = Object.hasOwn(result, key) ? result[key] : undefined;
+    const merged = isRecord(existing) && isRecord(value) ? mergeInputValues(existing, value) : structuredClone(value);
+    Object.defineProperty(result, key, { value: merged, writable: true, enumerable: true, configurable: true });
   }
   return result;
 }

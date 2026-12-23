@@ -66,16 +66,34 @@ test("loads set-file values from scalar and brace-list paths", async () => {
   assert.deepEqual(values, { files: ["first", "second"], single: "third" });
 });
 
-test("passes empty set-file paths to the file reader like Helm", async () => {
+test("keeps a terminal empty set-file value without reading a path", async () => {
   const filePaths: string[] = [];
-  await assert.rejects(
-    parseStrvalsInto({}, "empty=", "file", async (filePath) => {
-      filePaths.push(filePath);
-      throw new Error("open : no such file or directory");
-    }),
-    /open : no such file or directory/u,
-  );
-  assert.deepEqual(filePaths, [""]);
+  const values: Record<string, unknown> = {};
+  await parseStrvalsInto(values, "empty=", "file", async (filePath) => {
+    filePaths.push(filePath);
+    return `file:${filePath}`;
+  });
+  assert.deepEqual(values, { empty: "" });
+  assert.deepEqual(filePaths, []);
+});
+
+test("reads an empty set-file path when another assignment follows", async () => {
+  const filePaths: string[] = [];
+  const values: Record<string, unknown> = {};
+  await parseStrvalsInto(values, "empty=,next=path", "file", async (filePath) => {
+    filePaths.push(filePath);
+    return `file:${filePath}`;
+  });
+  assert.deepEqual(values, { empty: "file:", next: "file:path" });
+  assert.deepEqual(filePaths, ["", "path"]);
+});
+
+test("retains partial nested mappings after parse errors like Helm", async () => {
+  for (const mode of ["typed", "string", "file", "json"] as const) {
+    const values: Record<string, unknown> = {};
+    await assert.rejects(parseStrvalsInto(values, "outer.inner.bad,", mode, async (filePath) => `file:${filePath}`));
+    assert.deepEqual(values, { outer: { inner: { bad: "" } } }, mode);
+  }
 });
 
 test("keeps set-literal commas and escapes in one value", async () => {

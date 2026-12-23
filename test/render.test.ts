@@ -653,11 +653,12 @@ test("renders chart file glob results, config maps, secrets, and lines like Helm
     await writeFile(path.join(directory, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.0.0\n");
     await writeFile(path.join(directory, "root.txt"), "root-file\n");
     await writeFile(path.join(directory, "config", "a.txt"), "alpha\n");
+    await writeFile(path.join(directory, "config", "__proto__"), "prototype\n");
     await writeFile(path.join(directory, "config", "nested", "b.txt"), "beta\n");
-    await writeFile(path.join(directory, "templates", "files.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: files\ndata:\n  config: |-\n{{ .Files.Glob \"**/*.txt\" | toYaml | indent 4 }}\n  asConfig: |-\n{{ (.Files.Glob \"**/*.txt\").AsConfig | indent 4 }}\n  asSecrets: |-\n{{ (.Files.Glob \"config/**\").AsSecrets | indent 4 }}\n  rootLines: {{ .Files.Lines \"root.txt\" | toJson }}\n");
+    await writeFile(path.join(directory, "templates", "files.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: files\ndata:\n  config: |-\n{{ .Files.Glob \"**/*.txt\" | toYaml | indent 4 }}\n  asConfig: |-\n{{ (.Files.Glob \"config/**\").AsConfig | indent 4 }}\n  asSecrets: |-\n{{ (.Files.Glob \"config/**\").AsSecrets | indent 4 }}\n  rootLines: {{ .Files.Lines \"root.txt\" | toJson }}\n");
 
     const chart = await loadChart(directory);
-    assert.equal((await renderChart(chart)).get("sample/templates/files.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: files\ndata:\n  config: |-\n    config/a.txt: YWxwaGEK\n    config/nested/b.txt: YmV0YQo=\n  asConfig: |-\n    a.txt: |\n      alpha\n    b.txt: |\n      beta\n  asSecrets: |-\n    a.txt: YWxwaGEK\n    b.txt: YmV0YQo=\n  rootLines: [\"root-file\"]\n");
+    assert.equal((await renderChart(chart)).get("sample/templates/files.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: files\ndata:\n  config: |-\n    config/a.txt: YWxwaGEK\n    config/nested/b.txt: YmV0YQo=\n  asConfig: |-\n    __proto__: |\n      prototype\n    a.txt: |\n      alpha\n    b.txt: |\n      beta\n  asSecrets: |-\n    __proto__: cHJvdG90eXBlCg==\n    a.txt: YWxwaGEK\n    b.txt: YmV0YQo=\n  rootLines: [\"root-file\"]\n");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
