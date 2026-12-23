@@ -26,17 +26,20 @@
     "LICENSE"
   ],
   "scripts": {
+    "prebuild": "node scripts/clean-dist.mjs",
     "build": "tsc -p tsconfig.json && node scripts/copy-completion-scripts.mjs",
     "build:wasm": "node scripts/build-helm-gzip-wasm.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test dist/test/*.test.js",
     "lint": "tsc -p tsconfig.json --noEmit && npm run lint:errors",
-    "lint:errors": "node scripts/check-error-contracts.mjs"
+    "lint:errors": "node scripts/check-error-contracts.mjs",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@extism/extism": ">=2.0.0-rc13",
     "@kubernetes/client-node": ">=2.0.3",
     "ajv": ">=8.20.0",
+    "ajv-draft-04": ">=1.0.0",
     "ajv-formats": ">=3.0.1",
     "bcryptjs": ">=3.0.3",
     "js-yaml": ">=5.0.0",
