@@ -19,4 +19,5 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run lint:errors
+      - run: npm run check:package
       - run: node --test dist/test/helm-golden.test.js dist/test/review-regressions.test.js
