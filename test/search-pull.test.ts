@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./isolated-home.js";
 import { formatChartRepositorySearchResults, searchChartRepositories } from "../src/search.js";
 import { pullChart } from "../src/pull.js";
 import { packageChart } from "../src/package.js";
@@ -233,7 +234,7 @@ entries:
     ], process.env);
     assert.equal(corrupt.status, 0);
     assert.equal(corrupt.stdout, "[]\n");
-    assert.match(corrupt.stderr, /repo is corrupt or missing.*unknown field "extension"/u);
+    assert.match(corrupt.stderr, /repo is corrupt or missing.*unknown field \\"extension\\"/u);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -504,11 +505,11 @@ entries:
       "  protocolCommands:",
       "  - protocols: [fixture]",
       "    platformCommand:",
-      "    - command: node",
-      "      args: [\"$HELM_PLUGIN_DIR/getter.mjs\", \"" + archivePath + "\"]",
+      "    - command: getter.mjs",
+      "      args: [\"" + archivePath + "\"]",
       "",
     ].join("\n"));
-    await writeFile(path.join(pluginPath, "getter.mjs"), "import { readFileSync } from 'node:fs';\nprocess.stdout.write(readFileSync(process.argv[2]));\n");
+    await writeFile(path.join(pluginPath, "getter.mjs"), `#!${process.execPath}\nimport { readFileSync } from 'node:fs';\nprocess.stdout.write(readFileSync(process.argv[2]));\n`, { mode: 0o755 });
     const pluginPullDirectory = path.join(root, "plugin-pull");
     await mkdir(pluginPullDirectory);
     const pluginPullPath = await pullChart("fixture://bucket/sample-1.2.3.tgz", {
@@ -569,7 +570,7 @@ entries:
     await writeFile(path.join(cachePath, "local-index.yaml"), indexContents);
     await assert.rejects(
       pullChart("local/sample", { destination: outputDirectory, repositoryConfig: configPath, repositoryCache: cachePath }),
-      /chart digest mismatch/u,
+      /downloaded content digest mismatched: expected sha256:f{64}, got sha256:/u,
     );
   } finally {
     await close(server);

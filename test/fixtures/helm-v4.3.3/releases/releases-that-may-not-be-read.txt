@@ -1,0 +1,47 @@
+$ helm install rel web
+exit 1
+! Error: INSTALLATION FAILED: create: failed to create: secrets is forbidden: User "me" cannot list secrets in the namespace "default"
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 403
+
+$ helm list
+exit 1
+! Error: list: failed to list: secrets is forbidden: User "me" cannot list secrets in the namespace "default"
+
+$ helm status rel
+exit 1
+! Error: query: failed to query with labels: secrets is forbidden: User "me" cannot list secrets in the namespace "default"
+
+$ helm upgrade rel web
+exit 1
+! Error: UPGRADE FAILED: query: failed to query with labels: secrets is forbidden: User "me" cannot list secrets in the namespace "default"
+
+$ helm upgrade -i rel web
+exit 1
+! Error: query: failed to query with labels: secrets is forbidden: User "me" cannot list secrets in the namespace "default"
+
+$ helm uninstall rel
+exit 1
+! Error: uninstall: Release not loaded: rel: query: failed to query with labels: secrets is forbidden: User "me" cannot list secrets in the namespace "default"
+
+$ helm history rel
+exit 1
+! Error: query: failed to query with labels: secrets is forbidden: User "me" cannot list secrets in the namespace "default"
+
+$ helm rollback rel
+exit 1
+! Error: query: failed to query with labels: secrets is forbidden: User "me" cannot list secrets in the namespace "default"
+
+$ helm get values rel
+exit 1
+! Error: query: failed to query with labels: secrets is forbidden: User "me" cannot list secrets in the namespace "default"
+
+$ helm test rel
+exit 1
+! Error: query: failed to query with labels: secrets is forbidden: User "me" cannot list secrets in the namespace "default"
+
+$ helm get values rel --revision 2
+exit 1
+! Error: get: failed to get "sh.helm.release.v1.rel.v2": secrets is forbidden: User "me" cannot list secrets in the namespace "default"
+
+objects

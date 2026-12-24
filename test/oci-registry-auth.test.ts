@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./isolated-home.js";
 import { loginOciRegistry, logoutOciRegistry } from "../src/oci-registry.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
@@ -109,7 +110,8 @@ test("registry login requests a Bearer token without adding a repository scope t
   try {
     const configPath = path.join(root, "config.json");
     await loginOciRegistry(registry.authority, "writer", "bearer-secret", { registryConfig: configPath, plainHttp: true });
-    assert.equal(registry.tokenRequests, 1);
+    // Like Helm, login first asks for a token with a POST request, which this registry does not support.
+    assert.equal(registry.tokenRequests, 2);
     assert.equal(registry.tokenScopes[0], null);
     const config = JSON.parse(await readFile(configPath, "utf8")) as {
       readonly auths: Record<string, { readonly auth?: string }>;
@@ -169,6 +171,8 @@ test("registry login detects and records the platform credential helper", async 
     await writeFile(helperPath, `#!${process.execPath}\n` +
       `const fs=require('node:fs');let input='';process.stdin.on('data',c=>input+=c);process.stdin.on('end',()=>{if(process.argv[2]==='store')fs.writeFileSync(${JSON.stringify(helperStatePath)},input);if(process.argv[2]==='erase')fs.writeFileSync(${JSON.stringify(helperStatePath)},'erased:'+input);});\n`);
     await chmod(helperPath, 0o755);
+    // Helm uses this helper only when the "pass" program is installed too.
+    await writeFile(path.join(helperDirectory, "pass"), "", { mode: 0o755 });
     const configPath = path.join(root, "config.json");
     const previousPath = process.env.PATH;
     process.env.PATH = helperDirectory;

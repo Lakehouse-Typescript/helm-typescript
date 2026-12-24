@@ -1,0 +1,34 @@
+$ helm install rel web
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/bad.yaml","templates/cm.yaml","templates/good.yaml"],"values":{"a":"1"}},"hooks":["fail-it","good"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/bad.yaml","templates/cm.yaml","templates/good.yaml"],"values":{"a":"1"}},"hooks":["fail-it","good"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm uninstall rel
+exit 1
+! Error: uninstallation completed with 1 error(s): resource Job/default/fail-it not ready. status: Failed, message: Job Failed. failed: 1/1
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/bad.yaml","templates/cm.yaml","templates/good.yaml"],"values":{"a":"1"}},"hooks":["fail-it","good"],"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","status":"uninstalling"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> DELETE /api/v1/namespaces/default/configmaps/one application/json {"propagationPolicy":"Background"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/bad.yaml","templates/cm.yaml","templates/good.yaml"],"values":{"a":"1"}},"hooks":["fail-it","good Running"],"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","status":"uninstalling"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/good?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"post-delete","helm.sh/hook-delete-policy":"hook-succeeded","helm.sh/hook-weight":"-1"},"name":"good","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> DELETE /apis/batch/v1/namespaces/default/jobs/fail-it application/json {"propagationPolicy":"Background"} -> 404
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/bad.yaml","templates/cm.yaml","templates/good.yaml"],"values":{"a":"1"}},"hooks":["fail-it Running","good Succeeded"],"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","status":"uninstalling"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/fail-it?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"post-delete"},"name":"fail-it","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> DELETE /apis/batch/v1/namespaces/default/jobs/good application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 -> 200
+
+$ helm status rel
+exit 1
+! Error: release: not found
+
+objects
+{"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"post-delete"},"generation":1,"managers":["helm Apply"],"name":"fail-it","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}}

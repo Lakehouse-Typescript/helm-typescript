@@ -209,7 +209,7 @@ test("decodes JSON value prefixes before parsing the remaining keys like Go", as
   assert.deepEqual(indexedValues, { items: [null, 0] });
 
   const incompleteNumber: Record<string, unknown> = {};
-  await assert.rejects(parseStrvalsInto(incompleteNumber, "number=1e+", "json"), /invalid JSON value/u);
+  await assert.rejects(parseStrvalsInto(incompleteNumber, "number=1e+", "json"), { message: "unexpected EOF" });
   assert.deepEqual(incompleteNumber, {});
 });
 
@@ -225,7 +225,7 @@ test("uses Go Unicode whitespace for JSON object detection and value boundaries"
   );
   await assert.rejects(
     parseStrvalsInto({}, "scalar=\ufefftrue", "json"),
-    /invalid JSON value/u,
+    { message: "invalid character 'ï' looking for beginning of value" },
   );
 });
 
@@ -240,7 +240,7 @@ test("rejects JSON number overflow like Helm", async () => {
   );
   await assert.rejects(
     parseStrvalsInto({}, '{"value":-1e309}', "json"),
-    /failed parsing --set-json data JSON:/u,
+    /cannot unmarshal number -1e309 into Go value of type float64/u,
   );
 
   const values: Record<string, unknown> = {};

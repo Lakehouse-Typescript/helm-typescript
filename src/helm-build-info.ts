@@ -5,3 +5,5 @@ export const HELM_VERSION_INFO = Object.freeze({
   GoVersion: "go1.27.4",
   KubeClientVersion: "v1.37",
 });
+
+export const helmUserAgent = `Helm/${HELM_VERSION_INFO.Version.replace(/^v/u, "")}`;

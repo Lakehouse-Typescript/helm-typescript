@@ -1,8 +1,7 @@
-import {
-  invokePluginMessage,
-  listInstalledPlugins,
-  type PluginDirectoryOptions,
-} from "./plugins.js";
+import { withErrorPrefix } from "./go-errors.js";
+import { parseGoUrl } from "./go-url.js";
+import { listInstalledPlugins, type HelmInstalledPlugin, type PluginDirectoryOptions } from "./plugin-loader.js";
+import { invokePluginMessage } from "./plugin-runtime.js";
 
 export interface PluginGetterOptions extends PluginDirectoryOptions {
   readonly url?: string;
@@ -21,21 +20,23 @@ export interface PluginGetterOptions extends PluginDirectoryOptions {
   readonly timeoutMs?: number;
 }
 
+/** Finds the installed plugin that downloads from URLs with this scheme. */
+export async function findPluginGetter(scheme: string, options: PluginDirectoryOptions = {}): Promise<HelmInstalledPlugin | undefined> {
+  return (await listInstalledPlugins(options)).find(({ type, config }) =>
+    type === "getter/v1" && Array.isArray(config.protocols) && config.protocols.includes(scheme));
+}
+
 export async function invokePluginGetter(
   href: string,
   options: PluginGetterOptions = {},
 ): Promise<Buffer | undefined> {
-  const url = new URL(href);
-  const protocol = url.protocol.slice(0, -1);
-  const plugin = (await listInstalledPlugins(options)).find((candidate) =>
-    candidate.type === "getter/v1" &&
-    Array.isArray(candidate.config.protocols) &&
-    candidate.config.protocols.some((item) => item === protocol));
+  const protocol = parseGoUrl(href).scheme;
+  const plugin = await findPluginGetter(protocol, options);
   if (!plugin) return undefined;
 
   const timeout = Math.round((options.timeoutMs ?? 0) * 1_000_000);
   if (!Number.isSafeInteger(timeout) || timeout < 0) throw new Error("getter timeout is outside the supported range");
-  const output = await invokePluginMessage(plugin, {
+  const output = await withErrorPrefix(`plugin ${JSON.stringify(plugin.name)} failed to invoke`, () => invokePluginMessage(plugin, {
     href,
     protocol,
     options: {
@@ -54,7 +55,7 @@ export async function invokePluginGetter(
       Version: options.version ?? "",
       Timeout: timeout,
     },
-  });
+  }));
   return plugin.runtime === "extism/v1" ? decodeGetterOutput(output) : output;
 }
 

@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import "./isolated-home.js";
 import { loadChart, validateChartMetadata, type ChartMetadata } from "../src/chart.js";
 import { createHelmTarball } from "../src/package.js";
 
@@ -146,7 +147,7 @@ test("loads chart lock data and applies legacy dependency file rules", async () 
     assert.equal(chart.lock?.dependencies[0]?.name, "locked-child");
     assert.equal(chart.files.some((file) => file.name === "Chart.lock"), false);
     assert.equal(chart.files.some((file) => file.name === "requirements.yaml"), false);
-    assert.deepEqual(warnings, ['Warning: Dependencies are handled in Chart.yaml since apiVersion "v2". We recommend migrating dependencies to Chart.yaml.\n']);
+    assert.deepEqual(warnings, ['level=INFO msg="Warning: Dependencies are handled in Chart.yaml since apiVersion \\"v2\\". We recommend migrating dependencies to Chart.yaml."\n']);
   });
 
   await withChart(async (directory) => {
@@ -161,7 +162,7 @@ test("loads chart lock data and applies legacy dependency file rules", async () 
 
   await withChart(async (directory) => {
     await writeFile(path.join(directory, "Chart.lock"), "dependencies: invalid\n");
-    await assert.rejects(loadChart(directory), /cannot load Chart\.lock: dependencies must be a list/u);
+    await assert.rejects(loadChart(directory), { message: "cannot load Chart.lock: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal string into Go struct field Lock.dependencies of type []*v2.Dependency" });
   });
 });
 
@@ -192,8 +193,8 @@ test("follows chart symlinks while enforcing cycle and size limits", async () =>
     await symlink(directory, path.join(directory, "templates", "cycle"));
     await assert.rejects(loadChart(directory, { onWarning: () => {} }), /symbolic link cycle/);
     await rm(path.join(directory, "templates", "cycle"));
-    await assert.rejects(loadChart(directory, { maxFiles: 1 }), /more than 1 files/);
-    await assert.rejects(loadChart(directory, { maxBytes: 1 }), /size limit/);
+    await assert.rejects(loadChart(directory, { maxFiles: 1 }), /chart contains more than 1 files/);
+    await assert.rejects(loadChart(directory, { maxBytes: 1 }), /chart exceeds maximum decompressed size of 1 bytes/);
   });
 });
 
@@ -266,9 +267,9 @@ test("normalizes Helm metadata strings and validates typed metadata fields", () 
 test("requires a chart directory with a Chart.yaml mapping", async () => {
   await withChart(async (directory) => {
     const valuesPath = path.join(directory, "values.yaml");
-    await assert.rejects(loadChart(valuesPath), /gzipped chart archive/);
+    await assert.rejects(loadChart(valuesPath), { message: `file '${valuesPath}' seems to be a YAML file, but expected a gzipped archive` });
     await writeFile(path.join(directory, "Chart.yaml"), "- invalid\n");
-    await assert.rejects(loadChart(directory), /expected a mapping/);
+    await assert.rejects(loadChart(directory), { message: "cannot load Chart.yaml: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal array into Go value of type loader.chartBase" });
   });
 });
 

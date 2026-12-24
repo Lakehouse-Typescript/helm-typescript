@@ -53,7 +53,6 @@ export { runReleaseTests, type ReleaseTestOptions, type ReleaseTestResult } from
 export {
   formatReleaseHooks,
   formatReleaseAll,
-  formatReleaseAllTemplate,
   formatReleaseMetadata,
   formatReleaseManifest,
   formatReleaseNotes,
@@ -65,6 +64,7 @@ export {
   type FormatReleaseValuesOptions,
   type GetReleaseOptions,
 } from "./release-get.js";
+export { formatReleaseAllTemplate } from "./release-template.js";
 export { renderJsonPathTemplate, renderJsonPathTemplateBytes } from "./jsonpath.js";
 export { createChart, type CreateChartOptions } from "./create.js";
 export {
@@ -127,27 +127,16 @@ export {
   type VerifyChartOptions,
 } from "./provenance.js";
 export { createHelmTarball, packageChart, type HelmTarFile, type PackageChartOptions } from "./package.js";
+export { installPlugin, uninstallPlugins, updatePlugins, type PluginInstallOptions } from "./plugin-installer.js";
+export { listInstalledPlugins, loadPluginMetadata, type HelmInstalledPlugin, type PluginDirectoryOptions } from "./plugin-loader.js";
+export { parsePluginMetadata, type HelmPluginMetadata } from "./plugin-metadata.js";
+export { formatPluginList, packagePlugin, verifyPlugin, type PluginPackageOptions, type PluginVerifyOptions } from "./plugin-package.js";
 export {
-  formatPluginList,
   createPostRendererPlugin,
-  installPlugin,
-  listInstalledPlugins,
-  loadPluginMetadata,
-  packagePlugin,
-  parsePluginMetadata,
   runInstalledPluginCommand,
-  uninstallPlugins,
-  updatePlugins,
-  verifyPlugin,
-  type HelmInstalledPlugin,
-  type HelmPluginMetadata,
   type HelmPostRenderer,
-  type PluginDirectoryOptions,
-  type PluginInstallOptions,
-  type PluginPackageOptions,
-  type PluginVerifyOptions,
   type PostRendererPluginOptions,
-} from "./plugins.js";
+} from "./plugin-runtime.js";
 export { invokePluginGetter, type PluginGetterOptions } from "./plugin-getter.js";
 export {
   formatChartDependencyList,
@@ -158,7 +147,16 @@ export {
   type FormatDependencyListOptions,
 } from "./dependencies.js";
 export { parseYamlDocument, parseYamlMap, stringifyYaml, type Values } from "./yaml.js";
-export { HelmOperationError, type HelmReleaseOperation } from "./error-definitions.js";
+export {
+  HelmOperationError,
+  KubernetesApiError,
+  ReleaseCleanupError,
+  ReleaseNotFoundError,
+  ReleaseTestError,
+  TemplateExecutionError,
+  type HelmReleaseOperation,
+  type KubernetesStatus,
+} from "./error-definitions.js";
 export {
   formatRenderedChart,
   renderChart,
@@ -180,6 +178,7 @@ export {
 } from "./template-engine.js";
 export {
   lintChart,
+  lintCharts,
   formatLintResult,
   type LintChartReport,
   type LintFormatOptions,

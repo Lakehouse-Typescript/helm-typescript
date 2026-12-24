@@ -1,0 +1,20 @@
+$ helm install rel web
+exit 1
+! level=ERROR msg="cluster reachability check failed: kubernetes cluster unreachable: the server is currently unable to handle the request"
+! Error: INSTALLATION FAILED: cluster reachability check failed: kubernetes cluster unreachable: the server is currently unable to handle the request
+
+$ helm list
+exit 1
+! Error: kubernetes cluster unreachable: the server is currently unable to handle the request
+
+$ helm upgrade rel web
+exit 1
+! Error: UPGRADE FAILED: kubernetes cluster unreachable: the server is currently unable to handle the request
+
+$ helm template rel web --validate
+exit 1
+! Flag --validate has been deprecated, use '--dry-run=server' instead
+! level=ERROR msg="cluster reachability check failed: kubernetes cluster unreachable: the server is currently unable to handle the request"
+! Error: cluster reachability check failed: kubernetes cluster unreachable: the server is currently unable to handle the request
+
+objects

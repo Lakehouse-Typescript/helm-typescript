@@ -1,0 +1,9 @@
+$ helm install rel web
+exit 1
+! Error: INSTALLATION FAILED: library charts are not installable
+
+$ helm template web
+exit 1
+! Error: library charts are not installable
+
+objects

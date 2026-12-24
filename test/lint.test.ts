@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import "./isolated-home.js";
 import { formatLintResult, lintChart } from "../src/lint.js";
 import { validateChartSchemas, validateSingleSchema } from "../src/schema.js";
 import { loadChart } from "../src/chart.js";
@@ -168,7 +169,7 @@ test("matches Helm schema errors and unresolved URN behavior", async () => {
     const chart = await loadChart(directory);
     assert.equal(
       validateChartSchemas(chart, chart.values),
-      `values don't meet the specifications of the schema(s) in the following chart(s):\nsample:\nfailing loading \"${externalReference}\": external schema $ref resolution is not supported: ${externalReference}\n`,
+      `values don't meet the specifications of the schema(s) in the following chart(s):\nsample:\nfailing loading \"${externalReference}\": external schema $ref resolution is not supported: ${externalReference}`,
     );
 
     const warnings: string[] = [];
@@ -187,7 +188,7 @@ test("lint formats unsupported external schema references with Helm wording", as
     const result = await lintChart(directory);
     assert.equal(result.totalChartsFailed, 1);
     const schemaError = result.messages.find((message) => message.path === "templates/");
-    assert.equal(schemaError?.message, `values don't meet the specifications of the schema(s) in the following chart(s):\nsample:\nfailing loading \"file:///etc/passwd\": external schema $ref resolution is not supported: file:///etc/passwd\n`);
+    assert.equal(schemaError?.message, `values don't meet the specifications of the schema(s) in the following chart(s):\nsample:\nfailing loading \"file:///etc/passwd\": external schema $ref resolution is not supported: file:///etc/passwd`);
   });
 });
 
@@ -201,9 +202,13 @@ test("reports invalid template extensions, YAML, workload selectors, and CRDs", 
 
     const result = await lintChart(directory);
     assert.equal(result.totalChartsFailed, 1);
-    assert.ok(result.messages.some((message) => message.path === "templates/invalid.gotmpl" && message.severity === "ERROR"));
     assert.ok(result.messages.some((message) => message.path === "templates/broken.yaml" && /unable to parse YAML/u.test(message.message)));
-    assert.ok(result.messages.some((message) => message.path === "templates/deployment.yaml" && /must contain matchLabels/u.test(message.message)));
+    // Like Helm, lint stops at the first template with broken YAML.
+    assert.equal(result.messages.some((message) => message.path === "templates/deployment.yaml"), false);
+    await rm(path.join(directory, "templates", "broken.yaml"));
+    const { messages } = await lintChart(directory);
+    assert.ok(messages.some((message) => message.path === "templates/invalid.gotmpl" && /file extension '\.gotmpl' not valid/u.test(message.message)));
+    assert.ok(messages.some((message) => message.path === "templates/deployment.yaml" && /must contain matchLabels/u.test(message.message)));
     assert.ok(result.messages.some((message) => message.path === "crds/bad.yaml" && /CustomResourceDefinition/u.test(message.message)));
   });
 });

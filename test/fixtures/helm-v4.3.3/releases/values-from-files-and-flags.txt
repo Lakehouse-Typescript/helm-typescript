@@ -1,0 +1,57 @@
+$ helm install rel web -f first.yaml -f second.yaml --set b=5,list[1]=y --set-string n=1 --set-json j={"x":[1,2.50]} --set-file t=text.txt --set-literal l=a,b=c
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1","list":["x"],"map":{"gone":"1","k":"v"}}},"config":{"a":3,"b":5,"j":{"x":[1,2.5]},"l":"a,b=c","list":[null,"y"],"map":{"gone":null,"k":"w"},"n":"1","t":"from a file\n"},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":3,"b":5,"j":{"x":[1,2.5]},"l":"a,b=c","list":[null,"y"],"map":{"k":"w"},"n":"1","t":"from a file\n"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1","list":["x"],"map":{"gone":"1","k":"v"}}},"config":{"a":3,"b":5,"j":{"x":[1,2.5]},"l":"a,b=c","list":[null,"y"],"map":{"gone":null,"k":"w"},"n":"1","t":"from a file\n"},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm get values rel
+exit 0
+  USER-SUPPLIED VALUES:
+  a: 3
+  b: 5
+  j:
+    x:
+    - 1
+    - 2.5
+  l: a,b=c
+  list:
+  - null
+  - "y"
+  map:
+    gone: null
+    k: w
+  "n": "1"
+  t: |
+    from a file
+
+$ helm get values rel -a -o json
+exit 0
+  {"a":3,"b":5,"j":{"x":[1,2.5]},"l":"a,b=c","list":[null,"y"],"map":{"k":"w"},"n":"1","t":"from a file\n"}
+
+$ helm install rel web -f missing.yaml
+exit 1
+! Error: INSTALLATION FAILED: open missing.yaml: no such file or directory
+
+$ helm install rel web --set a.b.c
+exit 1
+! Error: INSTALLATION FAILED: failed parsing --set data: key "c" has no value
+
+$ helm install rel web --set-json a={
+exit 1
+! Error: INSTALLATION FAILED: failed parsing --set-json data a={
+
+$ helm install rel web --set list[x]=1
+exit 1
+! Error: INSTALLATION FAILED: failed parsing --set data: error parsing index: strconv.Atoi: parsing "x": invalid syntax
+
+objects
+{"apiVersion":"v1","data":{"a":3,"b":5,"j":{"x":[1,2.5]},"l":"a,b=c","list":[null,"y"],"map":{"k":"w"},"n":"1","t":"from a file\n"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managers":["helm Apply"],"name":"one","namespace":"default"}}
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":2,"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"managers":["Helm Update"],"name":"sh.helm.release.v1.rel.v1","namespace":"default"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1","list":["x"],"map":{"gone":"1","k":"v"}}},"config":{"a":3,"b":5,"j":{"x":[1,2.5]},"l":"a,b=c","list":[null,"y"],"map":{"gone":null,"k":"w"},"n":"1","t":"from a file\n"},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"}

@@ -1,0 +1,6 @@
+$ helm install rel web
+exit 1
+! Error: INSTALLATION FAILED: unable to continue with install: could not get information about the resource ConfigMap "one" in namespace "default": configmaps "one" is forbidden: User "me" cannot get configmaps "one" in the namespace "default"
+> GET /api/v1/namespaces/default/configmaps/one -> 403
+
+objects

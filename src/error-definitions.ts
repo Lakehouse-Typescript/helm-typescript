@@ -1,11 +1,5 @@
-export interface TemplateExecutionFrame {
-  readonly templateName: string;
-  readonly executionName: string;
-  readonly line: number;
-  readonly column: number;
-  readonly operation: string;
-  readonly functionName: string;
-}
+import type { HelmStoredRelease } from "./release-storage.js";
+import type { ReleaseTestResult } from "./release-testing.js";
 
 export type HelmReleaseOperation = "install" | "upgrade" | "rollback" | "uninstall" | "test";
 
@@ -25,38 +19,86 @@ export async function runHelmReleaseOperation<T>(
     signal?.throwIfAborted();
     return await action();
   } catch (error) {
-    if (signal?.aborted) throw signal.reason;
+    if (signal?.aborted && !(error instanceof ReleaseCleanupError)) throw signal.reason;
     if (error instanceof HelmOperationError || error instanceof TemplateParseError || error instanceof TemplateExecutionError) throw error;
     throw new HelmOperationError(operation, error);
   }
 }
 
+/** An action failed, or was cancelled, and was then undone. The message says how that went, and the cause is the first problem. */
+export class ReleaseCleanupError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ReleaseCleanupError";
+  }
+}
+
+/** No release has the wanted name or revision. */
+export class ReleaseNotFoundError extends Error {
+  constructor() {
+    super("release: not found");
+    this.name = "ReleaseNotFoundError";
+  }
+}
+
+/** A test of a release failed. The output says which one, and contains the logs. */
+export class ReleaseTestError extends Error implements ReleaseTestResult {
+  readonly release: HelmStoredRelease;
+  readonly output: string;
+
+  constructor(message: string, { release, output }: ReleaseTestResult, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ReleaseTestError";
+    this.release = release;
+    this.output = output;
+  }
+}
+
+export interface KubernetesStatus {
+  readonly message: string;
+  readonly reason: string;
+  readonly code: number;
+  readonly details?: unknown;
+}
+
+/** An answer of the server that says that a request failed. */
+export class KubernetesApiError extends Error {
+  readonly code: number;
+  readonly reason: string;
+
+  constructor(readonly status: KubernetesStatus) {
+    super(status.message);
+    this.name = "KubernetesApiError";
+    this.code = status.code;
+    this.reason = status.reason;
+  }
+}
+
+/** A template that can't be read. The message is the one that Helm prints. */
 export class TemplateParseError extends Error {
   constructor(readonly templateName: string, readonly line: number, readonly detail: string, options?: ErrorOptions) {
-    super(detail, options);
+    super(`parse error at (${templateName}:${line}): ${detail}`, options);
     this.name = "TemplateParseError";
   }
 }
 
-export class TemplateExecutionError extends Error {
-  readonly templateFrames: TemplateExecutionFrame[] = [];
+export interface TemplateExecutionErrorOptions extends ErrorOptions {
+  /** Helm's text for the error, which also names the templates that led to it. */
+  readonly message?: string;
+}
 
+/** A template that fails while it is rendered. The properties describe the innermost place that failed. */
+export class TemplateExecutionError extends Error {
   constructor(
     readonly templateName: string,
     readonly line: number,
     readonly column: number,
+    /** The part of the template that failed. */
     readonly operation: string,
     readonly detail: string,
-    options?: ErrorOptions,
-    readonly functionName?: string,
-    readonly cliDetail?: string,
-    readonly executionName?: string,
+    { message = detail, ...options }: TemplateExecutionErrorOptions = {},
   ) {
-    super(detail, options);
-    this.name = 'TemplateExecutionError';
-  }
-
-  addOuterTemplateFrame(frame: TemplateExecutionFrame): void {
-    this.templateFrames.unshift(frame);
+    super(message, options);
+    this.name = "TemplateExecutionError";
   }
 }

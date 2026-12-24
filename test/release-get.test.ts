@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import "./isolated-home.js";
 import {
   formatReleaseHooks,
   formatReleaseAll,
-  formatReleaseAllTemplate,
   formatReleaseMetadata,
   formatReleaseManifest,
   formatReleaseNotes,
@@ -12,6 +12,7 @@ import {
   getReleaseMetadata,
   getReleaseValues,
 } from "../src/release-get.js";
+import { formatReleaseAllTemplate } from "../src/release-template.js";
 import type { HelmStoredRelease, ReleaseStorage } from "../src/release-storage.js";
 
 function release(revision: number, options: Partial<HelmStoredRelease> = {}): HelmStoredRelease {

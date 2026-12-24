@@ -1,6 +1,8 @@
-import { isRecord } from "./record.js";
 import path from "node:path";
-import { stringify as stringifyYaml } from "yaml";
+import { helmUserAgent } from "./helm-build-info.js";
+import { isRecord } from "./record.js";
+import { formatTable } from "./table.js";
+import { stringifyYaml } from "./yaml.js";
 
 export const defaultChartHubEndpoint = "https://hub.helm.sh";
 const searchPath = "api/chartsvc/v1/charts/search";
@@ -45,7 +47,7 @@ export async function searchChartHub(
 
   let response: Response;
   try {
-    response = await fetch(url, { headers: { "user-agent": "Helm/4.3" }, signal: AbortSignal.timeout(120_000) });
+    response = await fetch(url, { headers: { "user-agent": helmUserAgent }, signal: AbortSignal.timeout(120_000) });
   } catch (error) {
     throw new Error(`unable to perform search against ${JSON.stringify(endpoint)}`, { cause: error });
   }
@@ -76,7 +78,7 @@ export function formatChartHubSearchResults(
   }));
   if (results.length === 0 && options.failOnNoResult) throw new Error("no results found");
   if (output === "json") return `${encodeHubJson(rows)}\n`;
-  if (output === "yaml") return stringifyYaml(rows, { indentSeq: false });
+  if (output === "yaml") return stringifyYaml(rows);
   if (results.length === 0) return "No results found\n";
 
   const maximumWidth = options.maxColumnWidth ?? 50;
@@ -87,11 +89,7 @@ export function formatChartHubSearchResults(
   const tableRows = results.map(({ url, version, appVersion, description, repository }) => options.listRepoUrl
     ? [url, version, appVersion, description, repository.url]
     : [url, version, appVersion, description]);
-  const widths = headers.map((header, index) => Math.min(maximumWidth, Math.max(header.length, ...tableRows.map((row) => (row[index] ?? "").length))));
-  const formatRow = (row: readonly string[]): string => row
-    .map((value, index) => truncate(value, widths[index] ?? maximumWidth).padEnd(widths[index] ?? maximumWidth))
-    .join("\t");
-  return `${formatRow(headers)}\n${tableRows.map(formatRow).join("\n")}\n`;
+  return formatTable([headers, ...tableRows], { maxColumnWidth: maximumWidth });
 }
 
 function mapHubSearchResult(value: unknown, endpoint: string): ChartHubSearchResult {
@@ -114,12 +112,6 @@ function mapHubSearchResult(value: unknown, endpoint: string): ChartHubSearchRes
       name: typeof repository.name === "string" ? repository.name : "",
     },
   };
-}
-
-function truncate(value: string, width: number): string {
-  if (value.length <= width) return value;
-  if (width < 4) return value.slice(0, width);
-  return `${value.slice(0, width - 3)}...`;
 }
 
 function encodeHubJson(value: unknown): string {

@@ -1,0 +1,7 @@
+$ helm install rel web
+exit 1
+! Error: INSTALLATION FAILED: create: failed to create: Secret "x" is invalid: data: Too long: must have at most 1048576 bytes
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 422
+
+objects

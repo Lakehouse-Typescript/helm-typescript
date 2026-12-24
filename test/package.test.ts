@@ -7,11 +7,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import * as openpgp from "openpgp";
+import "./isolated-home.js";
 import { loadChart } from "../src/chart.js";
 import { readChartArchive } from "../src/archive.js";
 import { createHelmTarball, packageChart } from "../src/package.js";
 import { verifyChart } from "../src/provenance.js";
-import { stringifyChartMetadata } from "../src/yaml.js";
+import { stringifyYaml } from "../src/yaml.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 
@@ -23,7 +24,7 @@ test("chart metadata follows Helm's timestamp and scalar quoting rules", () => {
     ["2024-01-01T10:00:00Z", 'value: "2024-01-01T10:00:00Z"\n'],
     ["<<", "value: <<\n"],
   ] as const;
-  for (const [value, expected] of cases) assert.equal(stringifyChartMetadata({ value }), expected);
+  for (const [value, expected] of cases) assert.equal(stringifyYaml({ value }), expected);
 });
 
 test("chart metadata follows Helm's Unicode line break formatting", () => {
@@ -34,7 +35,7 @@ test("chart metadata follows Helm's Unicode line break formatting", () => {
     ["a\u2028 b", 'value: "a\\L b"\n'],
     ["a\n\u2028", "value: |+\n  a\n\u2028"],
   ] as const;
-  for (const [value, expected] of cases) assert.equal(stringifyChartMetadata({ value }), expected);
+  for (const [value, expected] of cases) assert.equal(stringifyYaml({ value }), expected);
 });
 
 test("package writes normalized metadata and expands dependencies with repeatable timestamps", async () => {
@@ -503,7 +504,7 @@ test("package reports missing dependencies, invalid versions, and missing paths"
     await mkdir(missingDependency);
     await writeFile(path.join(missingDependency, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.0.0\ndependencies:\n  - name: absent\n    version: 1.0.0\n    repository: https://charts.example.test\n");
     await assert.rejects(packageChart(missingDependency), /found in Chart\.yaml, but missing in charts\/ directory: absent/u);
-    await assert.rejects(packageChart(missingDependency, { version: "invalid" }), /Invalid Semantic Version/u);
+    await assert.rejects(packageChart(missingDependency, { version: "invalid" }), { message: "invalid semantic version" });
 
     const versionOverride = path.join(directory, "version-override");
     const versionOutput = path.join(directory, "version-output");

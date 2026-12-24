@@ -1,337 +1,259 @@
-import { runHelmReleaseOperation } from "./error-definitions.js";
-import { isRecord } from "./record.js";
-import { parseHelmYamlDocuments, yamlDocumentValue } from "./yaml.js";
-import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
-import { KubernetesObjectApi, VersionApi } from "@kubernetes/client-node";
-import { getHelmEnvironment } from "./environment.js";
-import {
-  createHelmKubeConfig,
-  getKubernetesServerVersion,
-  getHelmKubeGroups,
-  getHelmKubeRateLimitOptions,
-  installHelmKubeTransport,
-  KubernetesReleaseStorage,
-  type HelmReleaseStorageOptions,
-  type HelmReleaseStorageRecord,
-  type HelmStoredRelease,
-  type WritableReleaseStorage,
-} from "./release-storage.js";
-import { executeReleaseHookEvent, type HelmWaitSetting, type InstallChartOptions } from "./release-install.js";
+import { ReleaseNotFoundError, runHelmReleaseOperation } from "./error-definitions.js";
+import { errorMessage } from "./go-errors.js";
+import { quoteGoString } from "./go-quote.js";
+import { formatGoLocalTime } from "./go-timestamp.js";
+import type { HelmLogAttribute } from "./helm-log.js";
+import { deleteResources } from "./kubernetes-apply.js";
+import type { KubernetesResource } from "./kubernetes-resources.js";
+import { createWaiter } from "./kubernetes-wait.js";
+import { sortByKind, sortManifests, splitManifests, uninstallRank, type RenderedManifest } from "./manifests.js";
+import { runHooks } from "./release-hooks.js";
+import { assertReleaseName } from "./release-names.js";
+import { checkOwnership, type ResourceOwnership } from "./release-ownership.js";
+import { getHookSettings, type ReleaseChangeOptions } from "./release-plan.js";
+import type { HelmStoredRelease } from "./release-record.js";
+import type { ActiveRelease } from "./release-records.js";
+import { ReleaseSession } from "./release-session.js";
+import { KubernetesReleaseStorage, type WritableReleaseStorage } from "./release-storage.js";
 
-const uninstallKindOrder = [
-  "ValidatingWebhookConfiguration", "MutatingWebhookConfiguration", "APIService", "Ingress", "IngressClass", "Service",
-  "CronJob", "Job", "StatefulSet", "HorizontalPodAutoscaler", "Deployment", "ReplicaSet", "ReplicationController",
-  "Pod", "DaemonSet", "RoleBindingList", "RoleBinding", "RoleList", "Role", "ClusterRoleBindingList",
-  "ClusterRoleBinding", "ClusterRoleList", "ClusterRole", "CustomResourceDefinition", "PersistentVolumeClaim",
-  "PersistentVolume", "StorageClass", "ConfigMap", "SecretList", "Secret", "ServiceAccount", "PodDisruptionBudget",
-  "PodSecurityPolicy", "LimitRange", "ResourceQuota", "NetworkPolicy", "Namespace", "PriorityClass",
-];
-
-export interface UninstallReleaseOptions extends HelmReleaseStorageOptions {
+export interface UninstallReleaseOptions extends Omit<ReleaseChangeOptions, "forceReplace" | "forceConflicts" | "waitForJobs"> {
   readonly releaseName: string;
+  /** Only says what would be kept. */
   readonly dryRun?: boolean;
+  /** Treats a release that doesn't exist as uninstalled. */
   readonly ignoreNotFound?: boolean;
+  /** Keeps the record of the release, with the status "uninstalled". */
   readonly keepHistory?: boolean;
-  readonly disableHooks?: boolean;
-  readonly wait?: HelmWaitSetting;
-  readonly timeoutMs?: number;
   readonly description?: string;
+  /** What happens to the objects that belong to deleted ones, such as the pods of a deployment. The default is "background". */
   readonly cascade?: "background" | "foreground" | "orphan";
 }
 
 export interface UninstallReleaseResult {
+  /** Missing when there was no such release. */
   readonly release?: HelmStoredRelease;
   readonly output: string;
 }
 
+/** Deletes the objects of a release, and its record. */
 export async function uninstallRelease(
   options: UninstallReleaseOptions,
   storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
 ): Promise<UninstallReleaseResult> {
-  return runHelmReleaseOperation("uninstall", options.signal, () => uninstallReleaseInternal(options, storage));
+  return runHelmReleaseOperation("uninstall", options.signal, async () => {
+    const { release, notes = "" } = await uninstall(new ReleaseSession(options, storage), options);
+    return {
+      ...(release === undefined ? {} : { release }),
+      output: `${notes === "" ? "" : `${notes}\n`}release "${options.releaseName}" uninstalled\n`,
+    };
+  });
 }
 
-async function uninstallReleaseInternal(
+interface UninstallResult {
+  readonly release?: HelmStoredRelease;
+  /** Lists the objects that were not deleted. */
+  readonly notes?: string;
+}
+
+export async function uninstall(session: ReleaseSession, options: UninstallReleaseOptions): Promise<UninstallResult> {
+  const { releaseName: name, ignoreNotFound = false } = options;
+  await session.checkReachable();
+  if (options.dryRun) return previewUninstall(session, options);
+  assertReleaseName(name, "uninstall: Release name is invalid");
+  let history: readonly HelmStoredRelease[];
+  try {
+    history = await session.records.getHistory(name);
+  } catch (error) {
+    session.options.signal?.throwIfAborted();
+    // Helm ignores all problems here, but only this one means that there is nothing left to do.
+    if (ignoreNotFound && error instanceof ReleaseNotFoundError) return {};
+    throw new Error(`uninstall: Release not loaded: ${name}: ${errorMessage(error)}`, { cause: error });
+  }
+  const release: ActiveRelease = { ...history.at(-1) as HelmStoredRelease };
+  if (release.status !== "uninstalled") return deleteRelease(session, release, history, options);
+  if (options.keepHistory) throw new Error(`the release named ${quoteGoString(name)} is already deleted`);
+  await deleteHistory(session, history);
+  return { release };
+}
+
+async function deleteRelease(
+  session: ReleaseSession,
+  release: ActiveRelease,
+  history: readonly HelmStoredRelease[],
   options: UninstallReleaseOptions,
-  storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
-): Promise<UninstallReleaseResult> {
-  validateReleaseName(options.releaseName);
-  const namespace = options.namespace ?? getHelmEnvironment(options).HELM_NAMESPACE ?? "default";
-  const scopedOptions = { ...options, namespace };
-  const kubeConfig = createHelmKubeConfig(scopedOptions);
-  const groups = getHelmKubeGroups(options);
-  const versionApi = kubeConfig.makeApiClient(VersionApi);
-  installHelmKubeTransport(versionApi, { groups, ...getHelmKubeRateLimitOptions(options) });
-  await getKubernetesServerVersion(versionApi, kubeConfig);
-  const objectApi = HelmKubernetesObjectApi.makeApiClient(kubeConfig);
-  installHelmKubeTransport(objectApi, { groups, ...getHelmKubeRateLimitOptions(options) });
+): Promise<UninstallResult> {
+  const { log, objects, records } = session;
+  const { name } = release;
+  const settings = getHookSettings(options, true);
+  const waiter = createWaiter(settings.waitStrategy, objects, log);
+  log.debug("uninstall: deleting release", ["name", name]);
+  release.status = "uninstalling";
+  release.deleted = formatGoLocalTime(new Date());
+  release.description = "Deletion in progress (or silently failed)";
+  if (options.disableHooks) log.debug("delete hooks disabled", ["release", name]);
+  else await runHooks(session, release, "pre-delete", settings);
+  await updateRecord(session, release);
 
-  const history = (await storage.list(scopedOptions))
-    .filter((release) => release.name === options.releaseName)
-    .sort((left, right) => left.revision - right.revision);
-  const latest = history.at(-1);
-  if (!latest) {
-    if (options.ignoreNotFound) return { output: `release "${options.releaseName}" uninstalled\n` };
-    throw new Error(`uninstall: Release not loaded: ${options.releaseName}: release: not found`);
-  }
-
-  if (latest.status === "uninstalled") {
-    if (options.keepHistory) throw new Error(`the release named ${JSON.stringify(options.releaseName)} is already deleted`);
-    if (!options.dryRun) {
-      for (const release of history) await storage.delete(release.name, release.revision, scopedOptions);
-    }
-    return { release: latest, output: `release "${options.releaseName}" uninstalled\n` };
-  }
-
-  const resources = parseResources(latest.manifest ?? "").sort(compareUninstallResources);
-  const keptResources: string[] = [];
-  if (options.dryRun) {
-    for (const resource of resources) {
-      if (hasKeepPolicy(resource)) {
-        keptResources.push(resourceLabel(resource));
-        continue;
-      }
-      const current = await readResource(objectApi, resource);
-      if (current && !isOwnedByRelease(current, latest)) keptResources.push(`${resourceLabel(resource)} (ownership not verified)`);
-    }
-    return { release: latest, output: formatUninstallOutput(options.releaseName, keptResources) };
-  }
-
-  let activeRecord = releaseToStorageRecord(latest);
-  if (!options.disableHooks) {
-    activeRecord = await executeReleaseHookEvent(
-      objectApi,
-      "pre-delete",
-      activeRecord,
-      hookOptions(scopedOptions),
-      storage,
-    );
-  }
-
-  const deleted = new Date().toISOString();
-  activeRecord = { ...activeRecord, status: "uninstalling", deleted, description: "Deletion in progress (or silently failed)" };
-  await storage.update(activeRecord, scopedOptions);
-
-  const errors: Error[] = [];
-  const deletedResources: Record<string, unknown>[] = [];
-  for (const resource of resources) {
-    if (hasKeepPolicy(resource)) {
-      keptResources.push(resourceLabel(resource));
-      continue;
-    }
+  const { deleted, notes } = await deleteObjects(session, release, options.cascade);
+  const problems: unknown[] = [];
+  const attempt = async (action: () => Promise<void>): Promise<void> => {
     try {
-      const current = await readResource(objectApi, resource);
-      if (!current) continue;
-      if (!isOwnedByRelease(current, latest)) {
-        keptResources.push(`${resourceLabel(resource)} (ownership not verified)`);
-        continue;
-      }
-      await objectApi.delete(
-        resource as Parameters<KubernetesObjectApi["delete"]>[0],
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        propagationPolicy(options.cascade),
-      );
-      deletedResources.push(resource);
+      await action();
     } catch (error) {
-      if (isNotFound(error)) continue;
-      errors.push(new Error(`failed to delete ${resourceLabel(resource)}: ${errorMessage(error)}`, { cause: error }));
+      session.options.signal?.throwIfAborted();
+      problems.push(error);
     }
-  }
-
-  if (errors.length > 0) {
-    throw new Error(`failed to delete release: ${options.releaseName}: ${errors.map((error) => error.message).join("; ")}`, { cause: errors[0] });
-  }
-
-  if (options.wait && options.wait !== "hookOnly" && deletedResources.length > 0) {
-    try {
-      await waitForResourceDeletion(objectApi, deletedResources, options.timeoutMs ?? 300_000);
-    } catch (error) {
-      errors.push(error instanceof Error ? error : new Error(String(error)));
-    }
-  }
-
-  if (!options.disableHooks) {
-    try {
-      activeRecord = await executeReleaseHookEvent(
-        objectApi,
-        "post-delete",
-        activeRecord,
-        hookOptions(scopedOptions),
-        storage,
-      );
-    } catch (error) {
-      errors.push(error instanceof Error ? error : new Error(String(error)));
-    }
-  }
-
-  activeRecord = {
-    ...activeRecord,
-    status: "uninstalled",
-    deleted,
-    description: options.description || "Uninstallation complete",
   };
+  await attempt(() => waiter.waitUntilDeleted(deleted, settings.timeoutMs));
+  if (!options.disableHooks) await attempt(() => runHooks(session, release, "post-delete", settings));
+  release.status = "uninstalled";
+  release.description = options.description || "Uninstallation complete";
 
   if (options.keepHistory) {
-    await storage.update(activeRecord, scopedOptions);
-    for (const previous of history.slice(0, -1).filter((release) => release.status === "deployed")) {
-      await storage.update({ ...releaseToStorageRecord(previous), status: "superseded" }, { ...scopedOptions, namespace: previous.namespace });
+    await updateRecord(session, release);
+    for (const deployed of await records.getDeployed(name)) {
+      log.debug("superseding previous deployment", ["version", deployed.revision]);
+      await updateRecord(session, { ...deployed, status: "superseded" });
     }
   } else {
-    for (const release of history) {
-      try {
-        await storage.delete(release.name, release.revision, { ...scopedOptions, namespace: release.namespace });
-      } catch (error) {
-        errors.push(new Error(`failed to purge release revision ${release.revision}: ${errorMessage(error)}`, { cause: error }));
-      }
-    }
+    log.debug("purge requested", ["release", name]);
+    await attempt(() => deleteHistory(session, history));
   }
-
-  const completedRelease: HelmStoredRelease = {
-    ...latest,
-    status: "uninstalled",
-    deleted,
-    description: activeRecord.description ?? "Uninstallation complete",
-    ...(Array.isArray(activeRecord.hooks) ? { hooks: activeRecord.hooks as NonNullable<HelmStoredRelease["hooks"]> } : {}),
-  };
-  if (errors.length > 0) {
-    throw new Error(`uninstallation completed with ${errors.length} error(s): ${errors.map((error) => error.message).join("; ")}`, { cause: errors[0] });
-  }
-  return { release: completedRelease, output: formatUninstallOutput(options.releaseName, keptResources) };
+  if (problems.length > 0) throw new Error(`uninstallation completed with ${problems.length} error(s): ${problems.map(errorMessage).join("; ")}`, { cause: problems[0] });
+  return { release, notes };
 }
 
-function hookOptions(options: UninstallReleaseOptions): InstallChartOptions {
-  return {
-    ...(options.namespace === undefined ? {} : { namespace: options.namespace }),
-    ...(options.kubeConfig === undefined ? {} : { kubeConfig: options.kubeConfig }),
-    ...(options.kubeContext === undefined ? {} : { kubeContext: options.kubeContext }),
-    ...(options.kubeApiServer === undefined ? {} : { kubeApiServer: options.kubeApiServer }),
-    ...(options.kubeToken === undefined ? {} : { kubeToken: options.kubeToken }),
-    ...(options.kubeAsUser === undefined ? {} : { kubeAsUser: options.kubeAsUser }),
-    ...(options.kubeAsGroups === undefined ? {} : { kubeAsGroups: options.kubeAsGroups }),
-    ...(options.kubeCaFile === undefined ? {} : { kubeCaFile: options.kubeCaFile }),
-    ...(options.kubeInsecureSkipTlsVerify === undefined ? {} : { kubeInsecureSkipTlsVerify: options.kubeInsecureSkipTlsVerify }),
-    ...(options.kubeTlsServerName === undefined ? {} : { kubeTlsServerName: options.kubeTlsServerName }),
-    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-    ...(options.disableHooks === undefined ? {} : { disableHooks: options.disableHooks }),
-    serverSideApply: true,
-  };
-}
-
-function releaseToStorageRecord(release: HelmStoredRelease): HelmReleaseStorageRecord {
-  return {
-    name: release.name,
-    namespace: release.namespace,
-    revision: release.revision,
-    status: release.status,
-    ...(release.firstDeployed === undefined ? {} : { firstDeployed: release.firstDeployed }),
-    ...(release.lastDeployed === undefined ? {} : { lastDeployed: release.lastDeployed }),
-    ...(release.deleted === undefined ? {} : { deleted: release.deleted }),
-    ...(release.description === undefined ? {} : { description: release.description }),
-    ...(release.chart === undefined ? {} : { chart: release.chart }),
-    ...(release.config === undefined ? {} : { config: release.config }),
-    ...(release.manifest === undefined ? {} : { manifest: release.manifest }),
-    ...(release.notes === undefined ? {} : { notes: release.notes }),
-    ...(release.hooks === undefined ? {} : { hooks: release.hooks }),
-    ...(release.applyMethod === undefined ? {} : { applyMethod: release.applyMethod }),
-    labels: release.labels,
-  };
-}
-
-function parseResources(manifest: string): Record<string, unknown>[] {
-  const resources: Record<string, unknown>[] = [];
-  for (const document of parseHelmYamlDocuments(manifest)) {
-    if (document.errors.length > 0) throw document.errors[0];
-    const object = yamlDocumentValue(document);
-    if (object === null) continue;
-    if (!isRecord(object)) throw new Error("unable to build Kubernetes objects from release manifest: expected a mapping");
-    if (object.kind === "List" && Array.isArray(object.items)) {
-      for (const item of object.items) if (isRecord(item)) resources.push(item);
-    } else if (typeof object.kind === "string" && isRecord(object.metadata) && typeof object.metadata.name === "string") {
-      resources.push(object);
-    } else {
-      throw new Error("unable to build Kubernetes objects from release manifest: resource kind and metadata.name are required");
-    }
-  }
-  return resources;
-}
-
-function compareUninstallResources(left: Record<string, unknown>, right: Record<string, unknown>): number {
-  const order = new Map(uninstallKindOrder.map((kind, index) => [kind, index]));
-  return (order.get(String(left.kind ?? "")) ?? uninstallKindOrder.length) -
-    (order.get(String(right.kind ?? "")) ?? uninstallKindOrder.length);
-}
-
-async function readResource(api: KubernetesObjectApi, resource: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
-  const metadata = isRecord(resource.metadata) ? resource.metadata : {};
+async function updateRecord({ log, records, options }: ReleaseSession, release: HelmStoredRelease): Promise<void> {
   try {
-    return await api.read({
-      apiVersion: String(resource.apiVersion ?? "v1"),
-      kind: String(resource.kind ?? ""),
-      metadata: {
-        name: String(metadata.name ?? ""),
-        ...(typeof metadata.namespace === "string" ? { namespace: metadata.namespace } : {}),
-      },
-    } as Parameters<KubernetesObjectApi["read"]>[0]) as Record<string, unknown>;
+    await records.update(release);
   } catch (error) {
-    if (isNotFound(error)) return undefined;
+    options.signal?.throwIfAborted();
+    log.debug("uninstall: Failed to store updated release", ["error", errorMessage(error)]);
+  }
+}
+
+async function deleteHistory({ records }: ReleaseSession, history: readonly HelmStoredRelease[]): Promise<void> {
+  try {
+    for (const revision of history) await records.delete(revision);
+  } catch (error) {
+    throw new Error(`uninstall: Failed to purge the release: ${errorMessage(error)}`, { cause: error });
+  }
+}
+
+const propagationPolicies = { background: "Background", foreground: "Foreground", orphan: "Orphan" } as const;
+
+async function deleteObjects(
+  session: ReleaseSession,
+  release: HelmStoredRelease,
+  cascade: keyof typeof propagationPolicies = "background",
+): Promise<{ readonly deleted: readonly KubernetesResource[]; readonly notes: string }> {
+  const { log, objects } = session;
+  const { name } = release;
+  const fail = (problem: string, cause?: unknown): Error => {
+    log.debug("uninstall: Failed to delete release", ["error", `[${problem}]`]);
+    return new Error(`failed to delete release: ${name}`, { cause });
+  };
+  let kept: readonly RenderedManifest[];
+  let ownership: ResourceOwnership;
+  try {
+    const manifests = splitByPolicy(release);
+    kept = manifests.kept;
+    ownership = await findObjects(session, release, manifests.others);
+  } catch (error) {
+    objects.signal?.throwIfAborted();
+    throw fail(errorMessage(error), error);
+  }
+
+  const { owned, foreign, unknown } = ownership;
+  for (const resource of foreign) log.warn("skipping delete of resource not owned by this release", ...describe(resource), ["release", name]);
+  for (const { resource, problem } of unknown) {
+    log.warn("skipping delete of resource because ownership could not be verified", ...describe(resource), ["release", name], ["error", problem]);
+  }
+  for (const resource of owned) log.debug("deleting resource owned by this release", ...describe(resource), ["release", name]);
+  const problems = owned.length === 0 ? [] : await deleteResources(objects, owned, propagationPolicies[cascade], log);
+  if (problems.length > 0) throw fail(problems.map(errorMessage).join(" "), problems[0]);
+  return {
+    deleted: owned,
+    notes: [
+      formatKept(kept),
+      formatSkipped(foreign.map(formatName), "they are not owned by this release"),
+      formatSkipped(unknown.map(({ resource, problem }) => `${formatName(resource)}: ${problem}`), "their ownership could not be verified"),
+    ].filter((text) => text !== "").join("\n"),
+  };
+}
+
+/** Separates the objects that stay in the cluster from those to delete, in the order in which Helm deletes them. */
+function splitByPolicy({ manifest = "" }: HelmStoredRelease): { readonly kept: readonly RenderedManifest[]; readonly others: readonly RenderedManifest[] } {
+  let manifests: readonly RenderedManifest[];
+  try {
+    const files = new Map(splitManifests(manifest).map((content, index) => [`manifest-${index}`, content]));
+    manifests = sortByKind(sortManifests(files).manifests, ({ head }) => head.kind ?? "", uninstallRank);
+  } catch (error) {
+    throw new Error(`corrupted release record. You must manually delete the resources: ${errorMessage(error)}`, { cause: error });
+  }
+  const getPolicy = ({ head }: RenderedManifest): string | undefined => head.metadata?.annotations?.["helm.sh/resource-policy"];
+  return {
+    kept: manifests.filter((candidate) => getPolicy(candidate)?.trim().toLowerCase() === "keep"),
+    others: manifests.filter((candidate) => getPolicy(candidate) === undefined),
+  };
+}
+
+async function findObjects({ namespace, objects }: ReleaseSession, release: HelmStoredRelease, manifests: readonly RenderedManifest[]): Promise<ResourceOwnership> {
+  let resources: readonly KubernetesResource[];
+  try {
+    resources = await objects.build(manifests.map(({ content }) => `\n---\n${content}`).join(""), namespace);
+  } catch (error) {
+    throw new Error(`unable to build kubernetes objects for delete: ${errorMessage(error)}`, { cause: error });
+  }
+  return checkOwnership(objects, resources, release);
+}
+
+async function previewUninstall(session: ReleaseSession, { releaseName, ignoreNotFound = false }: UninstallReleaseOptions): Promise<UninstallResult> {
+  const { log, records, options } = session;
+  assertReleaseName(releaseName, "releaseContent: Release name is invalid");
+  let release: HelmStoredRelease;
+  try {
+    release = await records.getLast(releaseName);
+  } catch (error) {
+    if (ignoreNotFound && error instanceof ReleaseNotFoundError) return {};
     throw error;
   }
-}
-
-async function waitForResourceDeletion(api: KubernetesObjectApi, resources: readonly Record<string, unknown>[], timeoutMs: number): Promise<void> {
-  const startedAt = Date.now();
-  while (true) {
-    const remaining: string[] = [];
-    for (const resource of resources) if (await readResource(api, resource)) remaining.push(resourceLabel(resource));
-    if (remaining.length === 0) return;
-    const elapsed = Date.now() - startedAt;
-    if (elapsed >= timeoutMs) throw new Error(`timed out waiting for resources to be deleted: ${remaining.join(", ")}`);
-    await new Promise((resolve) => setTimeout(resolve, Math.min(250, timeoutMs - elapsed)));
+  const { name } = release;
+  try {
+    const { kept, others } = splitByPolicy(release);
+    const { owned, foreign, unknown } = await findObjects(session, release, others);
+    if (foreign.length > 0) {
+      log.warn("dry-run: resources would be skipped because they are not owned by this release", ["release", name], ["count", foreign.length]);
+      for (const resource of foreign) log.warn("dry-run: would skip resource", ...describe(resource));
+    }
+    if (unknown.length > 0) {
+      log.warn("dry-run: resources would be skipped because their ownership could not be verified", ["release", name], ["count", unknown.length]);
+      for (const { resource, problem } of unknown) log.warn("dry-run: would skip resource (ownership could not be verified)", ...describe(resource), ["error", problem]);
+    }
+    if (owned.length > 0) {
+      log.debug("dry-run: resources would be deleted", ["release", name], ["count", owned.length]);
+      for (const resource of owned) log.debug("dry-run: would delete resource", ...describe(resource));
+    }
+    return { release, notes: formatKept(kept) };
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    log.warn("dry-run: could not find out what would be deleted", ["release", name], ["error", errorMessage(error)]);
+    return { release };
   }
 }
 
-function isOwnedByRelease(resource: Record<string, unknown>, release: HelmStoredRelease): boolean {
-  const metadata = isRecord(resource.metadata) ? resource.metadata : {};
-  const labels = isRecord(metadata.labels) ? metadata.labels : {};
-  const annotations = isRecord(metadata.annotations) ? metadata.annotations : {};
-  return labels["app.kubernetes.io/managed-by"] === "Helm" &&
-    annotations["meta.helm.sh/release-name"] === release.name &&
-    annotations["meta.helm.sh/release-namespace"] === release.namespace;
+function describe({ mapping, name, namespace }: KubernetesResource): HelmLogAttribute[] {
+  return [["kind", mapping.kind], ["name", name], ["namespace", namespace]];
 }
 
-function hasKeepPolicy(resource: Record<string, unknown>): boolean {
-  const metadata = isRecord(resource.metadata) ? resource.metadata : {};
-  const annotations = isRecord(metadata.annotations) ? metadata.annotations : {};
-  return annotations["helm.sh/resource-policy"] === "keep";
+const formatName = ({ mapping, name }: KubernetesResource): string => `[${mapping.kind}] ${name}`;
+
+function formatKept(manifests: readonly RenderedManifest[]): string {
+  if (manifests.length === 0) return "";
+  const names = manifests.map(({ head: { kind, metadata } }) => `[${kind}] ${metadata?.name ?? ""}\n`);
+  return `These resources were kept due to the resource policy:\n${names.join("")}`;
 }
 
-function resourceLabel(resource: Record<string, unknown>): string {
-  const metadata = isRecord(resource.metadata) ? resource.metadata : {};
-  return `[${String(resource.kind ?? "Resource")}] ${String(metadata.name ?? "")}`;
-}
-
-function propagationPolicy(cascade: UninstallReleaseOptions["cascade"]): string {
-  if (cascade === "foreground") return "Foreground";
-  if (cascade === "orphan") return "Orphan";
-  return "Background";
-}
-
-function formatUninstallOutput(name: string, keptResources: readonly string[]): string {
-  const kept = keptResources.length === 0 ? "" : `Resources preserved during uninstall:\n${keptResources.map((resource) => `${resource}\n`).join("")}`;
-  return `release "${name}" uninstalled\n${kept}`;
-}
-
-function validateReleaseName(name: string): void {
-  if (name.length > 53 || !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/u.test(name)) throw new Error(`uninstall: Release name is invalid: ${name}`);
-}
-
-function isNotFound(error: unknown): boolean {
-  return isRecord(error) && (error.code === 404 || error.statusCode === 404 || error.status === 404 || (isRecord(error.body) && error.body.code === 404));
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+function formatSkipped(lines: readonly string[], reason: string): string {
+  return lines.length === 0 ? "" : `${lines.length} resource(s) were not deleted because ${reason}:\n${lines.map((line) => `${line}\n`).join("")}`;
 }

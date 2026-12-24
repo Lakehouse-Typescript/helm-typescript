@@ -1,0 +1,51 @@
+$ helm list --kube-apiserver http://127.0.0.1:1
+exit 1
+! Error: kubernetes cluster unreachable: Get "http://127.0.0.1:1/version": dial tcp 127.0.0.1:1: connect: connection refused
+
+$ helm install rel web --kube-apiserver http://127.0.0.1:1
+exit 1
+! level=ERROR msg="cluster reachability check failed: kubernetes cluster unreachable: Get \"http://127.0.0.1:1/version\": dial tcp 127.0.0.1:1: connect: connection refused"
+! Error: INSTALLATION FAILED: cluster reachability check failed: kubernetes cluster unreachable: Get "http://127.0.0.1:1/version": dial tcp 127.0.0.1:1: connect: connection refused
+
+$ helm list --kube-context nope
+exit 1
+! Error: kubernetes cluster unreachable: context "nope" does not exist
+
+$ helm install rel web --kube-context nope
+exit 1
+! level=ERROR msg="cluster reachability check failed: kubernetes cluster unreachable: context \"nope\" does not exist"
+! Error: INSTALLATION FAILED: cluster reachability check failed: kubernetes cluster unreachable: context "nope" does not exist
+
+$ helm upgrade rel web --kube-context nope
+exit 1
+! Error: UPGRADE FAILED: kubernetes cluster unreachable: context "nope" does not exist
+
+$ helm upgrade -i rel web --kube-context nope
+exit 1
+! Error: kubernetes cluster unreachable: context "nope" does not exist
+
+$ helm uninstall rel --kube-context nope
+exit 1
+! Error: kubernetes cluster unreachable: context "nope" does not exist
+
+$ helm status rel --kube-context nope
+exit 1
+! Error: kubernetes cluster unreachable: context "nope" does not exist
+
+$ helm rollback rel --kube-context nope
+exit 1
+! Error: kubernetes cluster unreachable: context "nope" does not exist
+
+$ helm test rel --kube-context nope
+exit 1
+! Error: kubernetes cluster unreachable: context "nope" does not exist
+
+$ helm get all rel --kube-context nope
+exit 1
+! Error: kubernetes cluster unreachable: context "nope" does not exist
+
+$ helm history rel --kube-context nope
+exit 1
+! Error: kubernetes cluster unreachable: context "nope" does not exist
+
+objects

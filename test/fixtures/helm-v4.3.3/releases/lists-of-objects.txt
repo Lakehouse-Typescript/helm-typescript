@@ -1,0 +1,67 @@
+$ helm install rel web
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> GET /api/v1/namespaces/default/configmaps/a -> 404
+> GET /api/v1/namespaces/extra -> 404
+> GET /api/v1/namespaces/extra/configmaps/far -> 404
+> GET /apis/rbac.authorization.k8s.io/v1/clusterroles/cr -> 404
+> GET /api/v1/namespaces/default/secrets/b -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/far.yaml","templates/list.yaml","templates/namespace.yaml","templates/role.yaml"],"values":{"a":"1"}},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/namespace.yaml","# Source: web/templates/far.yaml","# Source: web/templates/role.yaml","# Source: web/templates/list.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PATCH /api/v1/namespaces/extra?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"Namespace","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"extra"}} -> 201
+> PATCH /api/v1/namespaces/extra/configmaps/far?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"far","namespace":"extra"}} -> 201
+> PATCH /apis/rbac.authorization.k8s.io/v1/clusterroles/cr?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRole","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"cr"},"rules":[]} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/a?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"x":"z"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"a","namespace":"default"}} -> 201
+> PATCH /api/v1/namespaces/default/secrets/b?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"Secret","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"b","namespace":"default"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/far.yaml","templates/list.yaml","templates/namespace.yaml","templates/role.yaml"],"values":{"a":"1"}},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/namespace.yaml","# Source: web/templates/far.yaml","# Source: web/templates/role.yaml","# Source: web/templates/list.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm status rel
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  RESOURCES:
+  ==> v1/ClusterRole
+  cr   5s
+  ==> v1/ConfigMap
+  NAME   DATA   AGE
+  far   0   5s
+  a   1   5s
+  ==> v1/Namespace
+  extra   5s
+  ==> v1/Secret
+  b   5s
+  
+  
+  TEST SUITE: None
+> GET /api/v1/namespaces/default/configmaps/a?includeObject=Object -> 200
+> GET /api/v1/namespaces/extra/configmaps/far?includeObject=Object -> 200
+> GET /api/v1/namespaces/extra?includeObject=Object -> 200
+> GET /apis/rbac.authorization.k8s.io/v1/clusterroles/cr?includeObject=Object -> 200
+> GET /api/v1/namespaces/default/secrets/b?includeObject=Object -> 200
+
+$ helm uninstall rel
+exit 0
+  release "rel" uninstalled
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/far.yaml","templates/list.yaml","templates/namespace.yaml","templates/role.yaml"],"values":{"a":"1"}},"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","status":"uninstalling"},"manifest":["# Source: web/templates/namespace.yaml","# Source: web/templates/far.yaml","# Source: web/templates/role.yaml","# Source: web/templates/list.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> GET /api/v1/namespaces/default/configmaps/a -> 200
+> GET /api/v1/namespaces/extra -> 200
+> GET /api/v1/namespaces/extra/configmaps/far -> 200
+> GET /apis/rbac.authorization.k8s.io/v1/clusterroles/cr -> 200
+> GET /api/v1/namespaces/default/secrets/b -> 200
+> DELETE /apis/rbac.authorization.k8s.io/v1/clusterroles/cr application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /api/v1/namespaces/extra/configmaps/far application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /api/v1/namespaces/extra application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /api/v1/namespaces/default/configmaps/a application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /api/v1/namespaces/default/secrets/b -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 -> 200
+
+objects

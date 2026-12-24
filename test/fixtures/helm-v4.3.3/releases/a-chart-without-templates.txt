@@ -1,0 +1,59 @@
+$ helm install rel web
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":null,"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"description":"Install complete","status":"deployed"},"manifest":null,"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm upgrade rel web
+exit 0
+  Release "rel" has been upgraded. Happy Helming!
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 2
+  DESCRIPTION: Upgrade complete
+  TEST SUITE: None
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-upgrade","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"description":"Preparing upgrade","status":"pending-upgrade"},"manifest":null,"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"superseded","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"description":"Install complete","status":"superseded"},"manifest":null,"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"description":"Upgrade complete","status":"deployed"},"manifest":null,"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 200
+
+$ helm get manifest rel
+exit 0
+  
+
+$ helm rollback rel
+exit 0
+  Rollback was a success! Happy Helming!
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-rollback","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"description":"Rollback to 1","rollback_revision":1,"status":"pending-rollback"},"manifest":null,"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"superseded","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"description":"Upgrade complete","status":"superseded"},"manifest":null,"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"description":"Rollback to 1","rollback_revision":1,"status":"deployed"},"manifest":null,"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 200
+
+$ helm uninstall rel
+exit 0
+  release "rel" uninstalled
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","rollback_revision":1,"status":"uninstalling"},"manifest":null,"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 200
+
+$ helm install rel web --wait
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":null,"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"description":"Install complete","status":"deployed"},"manifest":null,"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+objects
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":2,"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"managers":["Helm Update"],"name":"sh.helm.release.v1.rel.v1","namespace":"default"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","name":"web","version":"1.0.0"},"schema":null,"templates":null,"values":null},"info":{"description":"Install complete","status":"deployed"},"manifest":null,"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"}

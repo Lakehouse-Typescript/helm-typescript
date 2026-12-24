@@ -1,0 +1,51 @@
+$ helm install rel web
+exit 1
+! Error: INSTALLATION FAILED: server-side apply failed for object default/two /v1, Kind=ConfigMap: configmaps "two" is forbidden: User "me" cannot patch configmaps "two" in the namespace "default"
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> GET /api/v1/namespaces/default/configmaps/two -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/one.yaml","templates/two.yaml"],"values":{"a":"1"}},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/one.yaml","# Source: web/templates/two.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/two?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"two","namespace":"default"}} -> 403
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"failed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/one.yaml","templates/two.yaml"],"values":{"a":"1"}},"info":{"description":"Release \"rel\" failed: server-side apply failed for object default/two /v1, Kind=ConfigMap: configmaps \"two\" is forbidden: User \"me\" cannot patch configmaps \"two\" in the namespace \"default\"","status":"failed"},"manifest":["# Source: web/templates/one.yaml","# Source: web/templates/two.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm status rel
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: failed
+  REVISION: 1
+  DESCRIPTION: Release "rel" failed: server-side apply failed for object default/two /v1, Kind=ConfigMap: configmaps "two" is forbidden: User "me" cannot patch configmaps "two" in the namespace "default"
+  RESOURCES:
+  ==> v1/ConfigMap
+  NAME   DATA   AGE
+  one   1   5s
+  
+  
+  TEST SUITE: None
+> GET /api/v1/namespaces/default/configmaps/one?includeObject=Object -> 200
+> GET /api/v1/namespaces/default/configmaps/two?includeObject=Object -> 404
+
+$ helm upgrade rel web --set a=3
+exit 1
+! level=WARN msg="upgrade failed" name=rel error="failed to create resource: server-side apply failed for object default/two /v1, Kind=ConfigMap: configmaps \"two\" is forbidden: User \"me\" cannot patch configmaps \"two\" in the namespace \"default\""
+! Error: UPGRADE FAILED: failed to create resource: server-side apply failed for object default/two /v1, Kind=ConfigMap: configmaps "two" is forbidden: User "me" cannot patch configmaps "two" in the namespace "default"
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-upgrade","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/one.yaml","templates/two.yaml"],"values":{"a":"1"}},"config":{"a":3},"info":{"description":"Preparing upgrade","status":"pending-upgrade"},"manifest":["# Source: web/templates/one.yaml","# Source: web/templates/two.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 201
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"3"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 200
+> GET /api/v1/namespaces/default/configmaps/two -> 404
+> PATCH /api/v1/namespaces/default/configmaps/two?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"3"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"two","namespace":"default"}} -> 403
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"failed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/one.yaml","templates/two.yaml"],"values":{"a":"1"}},"info":{"description":"Release \"rel\" failed: server-side apply failed for object default/two /v1, Kind=ConfigMap: configmaps \"two\" is forbidden: User \"me\" cannot patch configmaps \"two\" in the namespace \"default\"","status":"failed"},"manifest":["# Source: web/templates/one.yaml","# Source: web/templates/two.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"failed","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/one.yaml","templates/two.yaml"],"values":{"a":"1"}},"config":{"a":3},"info":{"description":"Upgrade \"rel\" failed: failed to create resource: server-side apply failed for object default/two /v1, Kind=ConfigMap: configmaps \"two\" is forbidden: User \"me\" cannot patch configmaps \"two\" in the namespace \"default\"","status":"failed"},"manifest":["# Source: web/templates/one.yaml","# Source: web/templates/two.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 200
+
+$ helm uninstall rel
+exit 0
+  release "rel" uninstalled
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/one.yaml","templates/two.yaml"],"values":{"a":"1"}},"config":{"a":3},"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","status":"uninstalling"},"manifest":["# Source: web/templates/one.yaml","# Source: web/templates/two.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> GET /api/v1/namespaces/default/configmaps/two -> 404
+> DELETE /api/v1/namespaces/default/configmaps/one application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 -> 200
+
+objects

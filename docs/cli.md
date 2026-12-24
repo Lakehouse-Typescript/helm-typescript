@@ -39,7 +39,7 @@ use `--dependency-update` to synchronize chart dependencies before rendering.
 
 `template` accepts Helm-style value files and `--set`, `--set-string`, `--set-json`,
 `--set-file`, and `--set-literal` overrides. It also accepts `--kube-version`, repeated
-`--api-versions`, `--name-template`, `--output-dir`, `--release-name`, `--strict`,
+`--api-versions`, `--name-template`, `--output-dir`, `--release-name`,
 `--include-crds`, `--no-hooks`, `--show-only`, `--skip-tests`, `--is-upgrade`, and
 `--skip-schema-validation`. Use `--debug` to display rendered YAML for validation
 troubleshooting.
@@ -255,8 +255,8 @@ Postrenderer plugins can be created with `createPostRendererPlugin` and passed t
 `installChart` or `upgradeRelease` to transform rendered manifests.
 Install, upgrade, and template support `--post-renderer NAME` with repeatable
 `--post-renderer-args` flags, matching Helm v4 post-renderer plugins. The existing
-`--post-renderer-plugin NAME` form is also available. Template output-directory runs
-write transformed manifests to `post-rendered.yaml`.
+`--post-renderer-plugin NAME` form is also available. With `--output-dir`, `template`
+writes the transformed manifests to the files of their templates.
 Install and upgrade accept `--render-subchart-notes` to include notes from enabled
 subcharts with the parent chart notes. Template accepts the Helm v4 compatibility flag.
 Install, upgrade, and template accept `--enable-dns` to resolve `getHostByName` during

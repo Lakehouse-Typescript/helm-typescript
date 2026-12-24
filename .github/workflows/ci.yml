@@ -10,14 +10,18 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22.19.0", "24", "26"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci
-      - run: npm run build
-      - run: npm run lint:errors
+      - run: npm run lint
       - run: npm run check:package
-      - run: node --test dist/test/helm-golden.test.js dist/test/review-regressions.test.js
+      - run: node --test dist/test/*.test.js

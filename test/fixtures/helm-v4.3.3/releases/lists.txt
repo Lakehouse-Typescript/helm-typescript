@@ -1,0 +1,84 @@
+$ helm install b web --set a=1
+exit 0
+  NAME: b
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"b","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.b.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"config":{"a":1},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"b","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"b","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.b.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"b","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.b.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"config":{"a":1},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"b","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm install a1 web --description hello
+exit 1
+! Error: INSTALLATION FAILED: unable to continue with install: ConfigMap "one" in namespace "default" exists and cannot be imported into the current release: invalid ownership metadata; annotation validation error: key "meta.helm.sh/release-name" must equal "a1": current value is "b"
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+
+$ helm list
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS  	CHART    	APP VERSION
+  b   	default  	1       	TIME	deployed	web-1.2.3	9          
+
+$ helm list -r
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS  	CHART    	APP VERSION
+  b   	default  	1       	TIME	deployed	web-1.2.3	9          
+
+$ helm list -d
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS  	CHART    	APP VERSION
+  b   	default  	1       	TIME	deployed	web-1.2.3	9          
+
+$ helm list -f ^a
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS	CHART	APP VERSION
+
+$ helm list -m 1
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS  	CHART    	APP VERSION
+  b   	default  	1       	TIME	deployed	web-1.2.3	9          
+
+$ helm list --offset 1
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS	CHART	APP VERSION
+
+$ helm list -q
+exit 0
+  b
+
+$ helm list --no-headers
+exit 0
+  b	default	1	TIME	deployed	web-1.2.3	9
+
+$ helm list --failed
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS	CHART	APP VERSION
+
+$ helm list --pending --deployed
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS  	CHART    	APP VERSION
+  b   	default  	1       	TIME	deployed	web-1.2.3	9          
+
+$ helm list -f [
+exit 1
+! Error: error parsing regexp: missing closing ]: `[`
+
+$ helm list -q -o json
+exit 0
+  ["b"]
+
+$ helm list -q -o yaml
+exit 0
+  - b
+
+$ helm list --time-format 2006
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS  	CHART    	APP VERSION
+  b   	default  	1       	2026   	deployed	web-1.2.3	9          
+
+objects
+{"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"b","meta.helm.sh/release-namespace":"default"},"generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managers":["helm Apply"],"name":"one","namespace":"default"}}
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":2,"labels":{"name":"b","owner":"helm","status":"deployed","version":"1"},"managers":["Helm Update"],"name":"sh.helm.release.v1.b.v1","namespace":"default"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"config":{"a":1},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"b","namespace":"default","version":1},"type":"helm.sh/release.v1"}

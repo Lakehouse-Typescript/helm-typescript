@@ -1,12 +1,14 @@
-import { isRecord } from "./record.js";
 import { writeSync } from "node:fs";
 import { mkdir, open, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import { Scalar, stringify as stringifyYaml } from "yaml";
-import { loadChart, type ChartMetadata, type HelmChart } from "./chart.js";
+import { checkChartApiVersion, checkDependencies, loadChart, validateChartMetadata, type ChartMetadata, type HelmChart } from "./chart.js";
+import { errorMessage, withErrorPrefix } from "./go-errors.js";
+import { parseVersion } from "./go-semver.js";
 import { createHelmGzipWriter, gzipWithHelmHeader, type HelmGzipWriter } from "./helm-gzip.js";
-import { parseHelmVersion } from "./helm-version.js";
-import { parseYamlDocument, stringifyChartMetadata } from "./yaml.js";
+import { goChartDependency, goChartMetadata } from "./chart-metadata.js";
+import { parseGoDecimalInteger } from "./go-parse.js";
+import { formatGoTime, formatGoUtcTime } from "./go-timestamp.js";
+import { stringifyYaml } from "./yaml.js";
 
 const MAX_HELM_GZIP_INPUT_CHUNK_BYTES = 1024 * 1024;
 let helmGzipWriterQueue: Promise<void> = Promise.resolve();
@@ -19,47 +21,44 @@ export interface PackageChartOptions {
 }
 
 export async function packageChart(chartDirectory: string, options: PackageChartOptions = {}): Promise<string> {
-  const sourceDateEpoch = normalizeSourceDateEpoch(options.sourceDateEpoch ?? readSourceDateEpoch());
+  const sourceDateEpoch = resolveSourceDateEpoch(options.sourceDateEpoch);
   const chartPath = path.resolve(chartDirectory);
   const chartStats = await stat(chartPath);
   if (!chartStats.isDirectory()) {
-    throw new Error(`chart path ${chartPath} must be a directory`);
+    const metadataPath = path.join(chartPath, "Chart.yaml");
+    throw new Error(`unable to detect chart at ${metadataPath}: open ${metadataPath}: not a directory`);
   }
 
   const chart = await loadChart(chartPath);
+  checkChartApiVersion(chart);
   const metadata: ChartMetadata = { ...chart.metadata };
-  if (options.version) metadata.version = validateVersion(options.version);
+  if (options.version) metadata.version = options.version;
+  // The loader also accepts the loose versions that Helm warns about, so check it here as well.
+  parseVersion(metadata.version);
   if (options.appVersion) metadata.appVersion = options.appVersion;
-  validateChartName(metadata.name);
+  checkDependencies(chart);
+  return withErrorPrefix("failed to save", () => saveChart(chart, metadata, options.destination || ".", sourceDateEpoch));
+}
 
-  const missingDependencies = findMissingDependencies(chart);
-  if (missingDependencies.length > 0) {
-    throw new Error(`found in Chart.yaml, but missing in charts/ directory: ${missingDependencies.join(", ")}`);
+async function saveChart(chart: HelmChart, metadata: ChartMetadata, destinationOption: string, sourceDateEpoch: Date | undefined): Promise<string> {
+  await withErrorPrefix("chart validation: validation", () => validateChartMetadata(metadata));
+  const destination = destinationOption === "." ? process.cwd() : path.normalize(destinationOption);
+  try {
+    await mkdir(destination, { recursive: true, mode: 0o755 });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") throw new Error(`is not a directory: ${destination}`, { cause: error });
+    throw error;
   }
-
   const archiveFiles: HelmTarFile[] = [];
   appendChartFiles(chart, metadata, "", sourceDateEpoch, archiveFiles);
 
-  const destination = options.destination === undefined || options.destination === "" || options.destination === "."
-    ? process.cwd()
-    : options.destination;
-  try {
-    await mkdir(destination, { recursive: true });
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-      throw new Error(`is not a directory: ${destination}`);
-    }
-    throw error;
-  }
-  const destinationStats = await stat(destination);
-  if (!destinationStats.isDirectory()) throw new Error(`is not a directory: ${destination}`);
-
-  const archivePath = path.join(destination, `${metadata.name}-${metadata.version}.tgz`);
+  const archivePath = path.join(destination, getChartArchiveName({ metadata }));
   await writeHelmTarball(archiveFiles, archivePath);
   return archivePath;
 }
 
 export interface HelmTarFile {
+  /** The path in the archive. A directory ends with a slash. */
   readonly name: string;
   readonly data: Buffer;
   readonly modTime: Date;
@@ -74,42 +73,24 @@ function appendChartFiles(
   output: HelmTarFile[],
 ): void {
   const base = prefix === "" ? metadata.name : `${prefix}/${metadata.name}`;
-  const metadataForArchive: Record<string, unknown> = { ...metadata };
-  if (metadataForArchive.apiVersion === "v1") delete metadataForArchive.dependencies;
-  if (Array.isArray(metadataForArchive.dependencies)) {
-    metadataForArchive.dependencies = metadataForArchive.dependencies.map(normalizeDependency);
-  }
+  const { dependencies, ...otherMetadata } = goChartMetadata(metadata);
   output.push({
     name: `${base}/Chart.yaml`,
-    data: Buffer.from(stringifyChartMetadata(metadataForDisplay(metadataForArchive)).trimEnd() + "\n"),
+    // Dependencies of a v1 chart are in requirements.yaml, which is packaged as an ordinary file.
+    data: Buffer.from(stringifyYaml(metadata.apiVersion === "v1" ? otherMetadata : { ...otherMetadata, dependencies })),
     modTime: chartFileTime(chart, "Chart.yaml", sourceDateEpoch),
   });
 
-  const lock = chart.raw.get("Chart.lock");
-  if ((metadata.apiVersion === "v2" || metadata.apiVersion === "v3") && lock) {
-    const parsedLock = parseYamlDocument(lock.toString("utf8"), "Chart.lock");
-    if (!isRecord(parsedLock)) throw new Error("cannot load Chart.lock: expected a mapping");
-    const lockDependencies = parsedLock.dependencies;
-    if (lockDependencies !== undefined && lockDependencies !== null && !Array.isArray(lockDependencies)) {
-      throw new Error("cannot load Chart.lock: dependencies must be a list");
-    }
-    const digest = parsedLock.digest;
-    if (digest !== undefined && digest !== null && typeof digest !== "string") throw new Error("cannot load Chart.lock: digest must be a string");
-    const generated = sourceDateEpoch
-      ? formatTimestamp(sourceDateEpoch)
-      : parsedLock.generated === undefined || parsedLock.generated === null
-        ? "0001-01-01T00:00:00Z"
-        : normalizeTimestamp(parsedLock.generated);
-    const normalizedLock = {
-      dependencies: lockDependencies === undefined || lockDependencies === null ? null : lockDependencies.map(normalizeDependency),
-      digest: typeof digest === "string" ? digest : "",
-      generated: quoteTimestamp(generated),
-    };
-    const lockGeneratedTime = sourceDateEpoch ?? new Date(generated);
+  if (metadata.apiVersion !== "v1" && chart.lock) {
+    const generated = sourceDateEpoch === undefined ? formatGoTime(chart.lock.generated) : formatGoUtcTime(sourceDateEpoch);
     output.push({
       name: `${base}/Chart.lock`,
-      data: Buffer.from(stringifyYaml(normalizedLock, { sortMapEntries: true, indentSeq: false })),
-      modTime: lockGeneratedTime,
+      data: Buffer.from(stringifyYaml({
+        dependencies: chart.lock.dependencies.map((dependency) => dependency && goChartDependency(dependency)),
+        digest: chart.lock.digest,
+        generated,
+      })),
+      modTime: sourceDateEpoch ?? new Date(generated),
     });
   }
 
@@ -130,7 +111,7 @@ function appendChartFiles(
     output.push({ name: `${base}/${file.name}`, data: file.data, modTime: sourceDateEpoch ?? file.modTime ?? new Date() });
   }
   for (const file of chart.files) {
-    if (file.name === "Chart.lock" || file.name === "values.schema.json") continue;
+    if (file.name === "Chart.lock") continue;
     output.push({ name: `${base}/${file.name}`, data: file.data, modTime: sourceDateEpoch ?? file.modTime ?? new Date() });
   }
 
@@ -143,60 +124,20 @@ function chartFileTime(chart: HelmChart, name: string, sourceDateEpoch: Date | u
   return sourceDateEpoch ?? chart.rawModTimes?.get(name) ?? new Date();
 }
 
-function metadataForDisplay(metadata: Record<string, unknown>): Record<string, unknown> {
-  const fields = [
-    "apiVersion", "name", "home", "sources", "version", "description", "keywords", "maintainers", "icon",
-    "condition", "tags", "appVersion", "deprecated", "annotations", "kubeVersion", "dependencies", "type",
-  ];
-  return Object.fromEntries(fields.flatMap((field) => {
-    const value = metadata[field];
-    return isEmptyMetadataValue(value) ? [] : [[field, value]];
-  }));
-}
-
-function normalizeDependency(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) throw new Error("chart dependency must be a mapping");
-  const normalized: Record<string, unknown> = {
-    name: typeof value.name === "string" ? value.name : "",
-    repository: typeof value.repository === "string" ? value.repository : "",
-  };
-  for (const field of ["version", "condition", "tags", "enabled", "import-values", "alias"] as const) {
-    const fieldValue = value[field];
-    if (isEmptyMetadataValue(fieldValue)) continue;
-    normalized[field] = fieldValue;
-  }
-  return normalized;
-}
-
-function isEmptyMetadataValue(value: unknown): boolean {
-  return value === undefined || value === null || value === "" || value === false || value === 0 ||
-    Array.isArray(value) && value.length === 0 || isRecord(value) && Object.keys(value).length === 0;
-}
-
-function findMissingDependencies(chart: HelmChart): string[] {
-  const declarations = Array.isArray(chart.metadata.dependencies) ? chart.metadata.dependencies : [];
-  return declarations.flatMap((dependency) => {
-    if (!isRecord(dependency) || typeof dependency.name !== "string") return [];
-    return chart.dependencies.some((child) => child.metadata.name === dependency.name) ? [] : [dependency.name];
-  });
-}
-
-function validateVersion(version: string): string {
-  if (parseHelmVersion(version) === undefined) throw new Error(`Invalid Semantic Version ${JSON.stringify(version)}`);
-  return version;
-}
-
-function validateChartName(name: string): void {
-  if (name === "" || name === "." || name === ".." || path.basename(name) !== name) {
-    throw new Error(`chart name ${JSON.stringify(name)} is invalid`);
-  }
+/** The time that all files in new archives get: an option, or else SOURCE_DATE_EPOCH. */
+export function resolveSourceDateEpoch(option?: Date): Date | undefined {
+  return normalizeSourceDateEpoch(option ?? readSourceDateEpoch());
 }
 
 function readSourceDateEpoch(): Date | undefined {
   const value = process.env.SOURCE_DATE_EPOCH;
   if (value === undefined || value === "") return undefined;
-  if (!/^[+-]?\d+$/u.test(value)) throw new Error("invalid SOURCE_DATE_EPOCH: not a valid integer");
-  const epoch = BigInt(value);
+  let epoch: bigint;
+  try {
+    epoch = parseGoDecimalInteger(value, "ParseInt");
+  } catch (error) {
+    throw new Error(`invalid SOURCE_DATE_EPOCH: ${errorMessage(error)}`, { cause: error });
+  }
   if (epoch < 0n) throw new Error("invalid SOURCE_DATE_EPOCH: must not be negative");
   const timestamp = Number(epoch) * 1000;
   const date = new Date(timestamp);
@@ -214,36 +155,24 @@ function normalizeSourceDateEpoch(value: Date | undefined): Date | undefined {
   return new Date(Math.floor(value.getTime() / 1000) * 1000);
 }
 
-function normalizeTimestamp(value: unknown): string {
-  if (typeof value !== "string" || Number.isNaN(Date.parse(value))) throw new Error("cannot load Chart.lock: invalid generated timestamp");
-  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/u.exec(value);
-  if (!match) throw new Error("cannot load Chart.lock: invalid generated timestamp");
-  const timezone = match[3];
-  if (!timezone) throw new Error("cannot load Chart.lock: invalid generated timestamp");
-  const fractionalSeconds = (match[2] ?? "").slice(0, 9).replace(/0+$/u, "");
-  const normalizedTimezone = timezone === "+00:00" || timezone === "-00:00" ? "Z" : timezone;
-  return `${match[1]}${fractionalSeconds === "" ? "" : `.${fractionalSeconds}`}${normalizedTimezone}`;
-}
-
-function formatTimestamp(value: Date): string {
-  return value.toISOString().replace(/\.000Z$/u, "Z");
-}
-
-function quoteTimestamp(value: string): Scalar {
-  const scalar = new Scalar(value);
-  scalar.type = Scalar.QUOTE_DOUBLE;
-  return scalar;
-}
-
-
 export function createHelmTarball(files: readonly HelmTarFile[]): Buffer {
   return gzipWithHelmHeader(writeTar(files));
 }
 
-export function createChartArchive(chart: HelmChart): Buffer {
+export function createChartArchive(chart: HelmChart, sourceDateEpoch?: Date): Buffer {
+  const metadata = { ...chart.metadata };
+  try {
+    validateChartMetadata(metadata);
+  } catch (error) {
+    throw new Error(`chart validation: validation: ${errorMessage(error)}`, { cause: error });
+  }
   const archiveFiles: HelmTarFile[] = [];
-  appendChartFiles(chart, chart.metadata, "", undefined, archiveFiles);
+  appendChartFiles(chart, metadata, "", sourceDateEpoch, archiveFiles);
   return createHelmTarball(archiveFiles);
+}
+
+export function getChartArchiveName({ metadata }: Pick<HelmChart, "metadata">): string {
+  return `${metadata.name}-${metadata.version}.tgz`;
 }
 
 function writeTar(files: readonly HelmTarFile[]): Buffer {
@@ -256,6 +185,7 @@ function writeTar(files: readonly HelmTarFile[]): Buffer {
 function* writeTarChunks(files: readonly HelmTarFile[]): Generator<Buffer> {
   for (const file of files) {
     const split = splitUstarPath(file.name);
+    const type = file.name.endsWith("/") ? "5" : "0";
     const modificationTime = roundUnixSeconds(file.modTime);
     const paxRecords: Array<readonly [string, string]> = [];
     if (!split || !isAsciiPath(file.name)) paxRecords.push(["path", file.name]);
@@ -271,12 +201,12 @@ function* writeTarChunks(files: readonly HelmTarFile[]): Generator<Buffer> {
       const paxHeaderName = toTarAscii(`${directory}PaxHeaders.0/${baseName}`);
       yield* tarEntryChunks(createPaxTarHeader(paxHeaderName, paxBody.length), paxBody);
       const headerTime = modificationTime < 0 || modificationTime >= 2 ** 33 ? new Date(0) : new Date(modificationTime * 1000);
-      yield* tarEntryChunks(createTarHeader(toTarAscii(file.name), "", file.data.length, headerTime, "0", file.mode ?? 0o644), file.data);
+      yield* tarEntryChunks(createTarHeader(toTarAscii(file.name), "", file.data.length, headerTime, type, file.mode ?? 0o644), file.data);
       continue;
     }
 
     if (split) {
-      yield* tarEntryChunks(createTarHeader(split.name, split.prefix, file.data.length, file.modTime, "0", file.mode ?? 0o644), file.data);
+      yield* tarEntryChunks(createTarHeader(split.name, split.prefix, file.data.length, file.modTime, type, file.mode ?? 0o644), file.data);
       continue;
     }
   }

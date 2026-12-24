@@ -1,10 +1,7 @@
-import { isRecord } from "./record.js";
 import path from "node:path";
-import os from "node:os";
-import { readFileSync } from "node:fs";
+import { parseGoFloat } from "./go-float.js";
 import { helmCacheHome, helmConfigHome, helmDataHome } from "./helm-paths.js";
-import { parseGoFloat32 } from "./go-float.js";
-import { parseYamlDocument } from "./yaml.js";
+import { getKubernetesNamespace } from "./kubernetes-config.js";
 
 export interface HelmEnvironmentOptions {
   readonly binary?: string;
@@ -44,7 +41,7 @@ export function getHelmEnvironment(options: HelmEnvironmentOptions = {}): Readon
     HELM_REPOSITORY_CACHE: setting(options, "repositoryCache", "HELM_REPOSITORY_CACHE", path.join(cacheHome, "repository")),
     HELM_CONTENT_CACHE: setting(options, "contentCache", "HELM_CONTENT_CACHE", path.join(cacheHome, "content")),
     HELM_REPOSITORY_CONFIG: setting(options, "repositoryConfig", "HELM_REPOSITORY_CONFIG", path.join(configHome, "repositories.yaml")),
-    HELM_NAMESPACE: namespaceFromKubeConfig(options),
+    HELM_NAMESPACE: findNamespace(options),
     HELM_MAX_HISTORY: formatInteger(options.maxHistory ?? parseInteger(process.env.HELM_MAX_HISTORY, 10)),
     HELM_BURST_LIMIT: options.burstLimit === undefined
       ? formatIntegerSetting(process.env.HELM_BURST_LIMIT, 100)
@@ -64,6 +61,18 @@ export function getHelmEnvironment(options: HelmEnvironmentOptions = {}): Readon
   return environment;
 }
 
+export type ColorMode = "never" | "auto" | "always";
+
+export function parseColorMode(text: string): ColorMode | undefined {
+  return text === "never" || text === "auto" || text === "always" ? text : undefined;
+}
+
+/** The color mode for commands without a --color flag. */
+export function getDefaultColorMode(): ColorMode {
+  if (process.env.NO_COLOR) return "never";
+  return parseColorMode(process.env.HELM_COLOR?.toLowerCase() ?? "") ?? "auto";
+}
+
 function setting(options: HelmEnvironmentOptions, optionName: keyof HelmEnvironmentOptions, environmentName: string, fallback: string): string {
   const option = options[optionName];
   if (typeof option === "string") return option;
@@ -74,42 +83,17 @@ function optionOrEnvironment(option: string | undefined, environmentName: string
   return option ?? process.env[environmentName] ?? fallback;
 }
 
-function namespaceFromKubeConfig(options: HelmEnvironmentOptions): string {
-  if (options.namespace !== undefined) {
-    if (options.namespace !== "") return options.namespace;
-  } else if (process.env.HELM_NAMESPACE) {
-    return process.env.HELM_NAMESPACE;
+/** The namespace from the flag, the environment or the kubeconfig file, in this order. */
+export function findNamespace(options: HelmEnvironmentOptions = {}): string {
+  const namespace = options.namespace ?? process.env.HELM_NAMESPACE ?? "";
+  if (namespace !== "") return namespace;
+  try {
+    return getKubernetesNamespace(options);
+  } catch {
+    // Commands that need the kubeconfig report what is wrong with it.
+    return "default";
   }
-
-  const explicitContext = options.kubeContext ?? process.env.HELM_KUBECONTEXT ?? "";
-  let currentContext = "";
-  const contexts = new Map<string, string>();
-  const configPaths = options.kubeConfig
-    ? [options.kubeConfig]
-    : process.env.KUBECONFIG
-      ? process.env.KUBECONFIG.split(path.delimiter).filter(Boolean)
-      : [path.join(os.homedir(), ".kube", "config")];
-  for (const configPath of configPaths) {
-    let config: unknown;
-    try {
-      config = parseYamlDocument(readFileSync(configPath, "utf8"), configPath);
-    } catch {
-      continue;
-    }
-    if (!isRecord(config)) continue;
-    if (currentContext === "" && typeof config["current-context"] === "string") currentContext = config["current-context"];
-    if (!Array.isArray(config.contexts)) continue;
-    for (const item of config.contexts) {
-      if (!isRecord(item) || typeof item.name !== "string" || contexts.has(item.name)) continue;
-      const context = isRecord(item.context) ? item.context : {};
-      contexts.set(item.name, typeof context.namespace === "string" ? context.namespace : "");
-    }
-  }
-
-  const namespace = contexts.get(explicitContext || currentContext);
-  return namespace || "default";
 }
-
 
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined) return fallback;
@@ -142,7 +126,7 @@ function formatIntegerSetting(value: string | undefined, fallback: number): stri
 function parseFloat32(value: string | undefined, fallback: number): number {
   if (value === undefined) return fallback;
   try {
-    return parseGoFloat32(value);
+    return parseGoFloat(value, 32);
   } catch {
     return fallback;
   }

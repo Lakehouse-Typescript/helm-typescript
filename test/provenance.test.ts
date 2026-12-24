@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./isolated-home.js";
 import { pullChart } from "../src/pull.js";
 import { defaultKeyringPath, verifyChart, verifyChartBytes } from "../src/provenance.js";
 

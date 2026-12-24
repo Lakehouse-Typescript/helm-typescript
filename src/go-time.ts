@@ -1,419 +1,353 @@
-type LayoutPart = { kind: "literal"; text: string } | { kind: "token"; text: string };
+import { fromDayNumber, getDayOfYear, getDaysInMonth, getWeekday, isLeapYear, secondsPerDay, toDayNumber, type CalendarDate } from "./go-calendar.js";
+import { quoteGoString, quoteGoTimeText } from "./go-quote.js";
+import { createFixedZone, getLocalZone, utc, type GoLocation } from "./go-time-zone.js";
 
-type TimeFields = {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  second: number;
-  nanosecond: number;
-  offsetMinutes: number;
-  weekday: number;
-  zoneName: string;
-};
+export const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+export const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+export const rfc3339Nano = "2006-01-02T15:04:05.999999999Z07:00";
 
-const layoutTokens = [
-  "January", "Monday", "2006", "Z07:00:00", "-07:00:00", "Z070000", "-070000", "Z07:00", "-07:00", "Z0700", "-0700",
-  "002", "__2", "MST", "Jan", "Mon", "Z07", "-07", "PM", "pm", "06", "01", "02", "03", "04", "05", "15", "_2", "1", "2", "3", "4", "5",
-].sort((left, right) => right.length - left.length);
+const nanosecondsPerSecond = 1_000_000_000n;
+const zeroSeconds = -62_135_596_800;
 
-const monthsShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const monthsLong = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const weekdaysShort = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const weekdaysLong = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const parsedSubmillisecondNanoseconds = new WeakMap<Date, number>();
-const parsedTimeOffsets = new WeakMap<Date, number>();
-
-export function getGoTimeFields(date: Date): TimeFields {
-  const offset = parsedTimeOffsets.get(date);
-  if (offset === undefined) return getTimeFields(date);
-  const fields = getTimeFields(new Date(date.getTime() + offset * 60_000), "UTC");
-  return { ...fields, nanosecond: fields.nanosecond + (parsedSubmillisecondNanoseconds.get(date) ?? 0), offsetMinutes: offset, zoneName: offset === 0 ? "UTC" : "" };
+export interface ClockTime extends CalendarDate {
+  readonly hour?: number;
+  readonly minute?: number;
+  readonly second?: number;
+  readonly nanosecond?: number;
 }
 
-export function goDateUTC(date: Date): Date {
-  const result = new Date(date.getTime());
-  parsedTimeOffsets.set(result, 0);
-  parsedSubmillisecondNanoseconds.set(result, parsedSubmillisecondNanoseconds.get(date) ?? 0);
-  return result;
-}
+/** A point in time with a time zone, like Go's time.Time. */
+export class GoTime {
+  constructor(
+    /** Seconds since 1970. */
+    readonly seconds: number = zeroSeconds,
+    readonly nanoseconds: number = 0,
+    readonly location: GoLocation = utc,
+    /** How long the program had been running, which Go keeps for the current time and also prints. */
+    readonly monotonic?: bigint,
+  ) {}
 
-function tokenizeLayout(layout: string): LayoutPart[] {
-  const parts: LayoutPart[] = [];
-  let literal = "";
-  let index = 0;
-  while (index < layout.length) {
-    const character = layout[index] ?? "";
-    if (character === "." || character === ",") {
-      const fraction = /^(?:\.0{1,9}|\.9{1,9}|,0{1,9}|,9{1,9})/u.exec(layout.slice(index))?.[0];
-      if (fraction) {
-        if (literal) parts.push({ kind: "literal", text: literal });
-        literal = "";
-        parts.push({ kind: "token", text: fraction });
-        index += fraction.length;
-        continue;
-      }
-    }
-    const token = layoutTokens.find((candidate) => layout.startsWith(candidate, index));
-    if (token) {
-      if (literal) parts.push({ kind: "literal", text: literal });
-      literal = "";
-      parts.push({ kind: "token", text: token });
-      index += token.length;
-      continue;
-    }
-    literal += character;
-    index += character.length || 1;
+  static now(): GoTime {
+    const milliseconds = Date.now();
+    const seconds = Math.floor(milliseconds / 1000);
+    const elapsed = process.hrtime.bigint() - startTime;
+    return new GoTime(seconds, (milliseconds - seconds * 1000) * 1_000_000 + Number(elapsed % 1_000_000n), getLocalZone(), elapsed);
   }
-  if (literal) parts.push({ kind: "literal", text: literal });
+
+  /** Reads a clock in a time zone. Values outside their range are carried over, as in the 32nd of January. */
+  static from({ year, month, day, hour = 0, minute = 0, second = 0, nanosecond = 0 }: ClockTime, location: GoLocation): GoTime {
+    let seconds = toDayNumber({ year, month, day }) * secondsPerDay + hour * 3600 + minute * 60 + second;
+    const { offset, start, end } = location.lookup(seconds);
+    if (offset !== 0) {
+      const inUtc = seconds - offset;
+      seconds -= inUtc < start || inUtc >= end ? location.lookup(inUtc).offset : offset;
+    }
+    return new GoTime(seconds, nanosecond, location);
+  }
+
+  get isZero(): boolean {
+    return this.seconds === zeroSeconds && this.nanoseconds === 0;
+  }
+
+  /** The number of the day in the time zone, and the seconds since its midnight. */
+  get local(): { readonly days: number; readonly clock: number; readonly offset: number; readonly zone: string } {
+    const { name, offset } = this.location.lookup(this.seconds);
+    const seconds = this.seconds + offset;
+    const days = Math.floor(seconds / secondsPerDay);
+    return { days, clock: seconds - days * secondsPerDay, offset, zone: name };
+  }
+
+  get unixNanoseconds(): bigint {
+    return BigInt(this.seconds) * nanosecondsPerSecond + BigInt(this.nanoseconds);
+  }
+
+  add(duration: bigint): GoTime {
+    const total = BigInt(this.nanoseconds) + duration;
+    const nanoseconds = ((total % nanosecondsPerSecond) + nanosecondsPerSecond) % nanosecondsPerSecond;
+    const seconds = this.seconds + Number((total - nanoseconds) / nanosecondsPerSecond);
+    return new GoTime(seconds, Number(nanoseconds), this.location, this.monotonic === undefined ? undefined : this.monotonic + duration);
+  }
+
+  addDate(years: number, months: number, days: number): GoTime {
+    const { days: dayNumber, clock } = this.local;
+    const { year, month, day } = fromDayNumber(dayNumber);
+    return GoTime.from({ year: year + years, month: month + months, day: day + days, second: clock, nanosecond: this.nanoseconds }, this.location);
+  }
+
+  in(location: GoLocation): GoTime {
+    return new GoTime(this.seconds, this.nanoseconds, location, this.monotonic);
+  }
+
+  withoutMonotonic(): GoTime {
+    return new GoTime(this.seconds, this.nanoseconds, this.location);
+  }
+
+  isSameInstant(other: GoTime): boolean {
+    return this.seconds === other.seconds && this.nanoseconds === other.nanoseconds;
+  }
+
+  format(layout: string): string {
+    const { days, clock, offset, zone } = this.local;
+    const date = fromDayNumber(days);
+    return parseLayout(layout).map(({ token, text }) => {
+      if (!token) return text;
+      switch (text) {
+        case "2006": return padNumber(date.year, 4);
+        case "06": return padNumber(Math.abs(date.year) % 100);
+        case "January": return monthNames[date.month - 1];
+        case "Jan": return monthNames[date.month - 1]?.slice(0, 3);
+        case "01": return padNumber(date.month);
+        case "1": return date.month;
+        case "Monday": return weekdayNames[getWeekday(days)];
+        case "Mon": return weekdayNames[getWeekday(days)]?.slice(0, 3);
+        case "02": return padNumber(date.day);
+        case "_2": return String(date.day).padStart(2);
+        case "2": return date.day;
+        case "002": return padNumber(getDayOfYear(days), 3);
+        case "__2": return String(getDayOfYear(days)).padStart(3);
+        case "15": return padNumber(Math.floor(clock / 3600));
+        case "03": return padNumber(Math.floor(clock / 3600) % 12 || 12);
+        case "3": return Math.floor(clock / 3600) % 12 || 12;
+        case "04": return padNumber(Math.floor(clock / 60) % 60);
+        case "4": return Math.floor(clock / 60) % 60;
+        case "05": return padNumber(clock % 60);
+        case "5": return clock % 60;
+        case "PM": return clock >= 43_200 ? "PM" : "AM";
+        case "pm": return clock >= 43_200 ? "pm" : "am";
+        case "MST": return zone === "" ? formatOffset("-0700", offset) : zone;
+        default: return /^[.,]/u.test(text) ? formatFraction(text, this.nanoseconds) : formatOffset(text, offset);
+      }
+    }).join("");
+  }
+
+  toString(): string {
+    const text = this.format("2006-01-02 15:04:05.999999999 -0700 MST");
+    if (this.monotonic === undefined) return text;
+    const elapsed = this.monotonic < 0n ? -this.monotonic : this.monotonic;
+    return `${text} m=${this.monotonic < 0n ? "-" : "+"}${elapsed / nanosecondsPerSecond}.${String(elapsed % nanosecondsPerSecond).padStart(9, "0")}`;
+  }
+
+  /** The text for Go's %#v. */
+  toGoSyntax(): string {
+    const { days, clock } = this.local;
+    const { year, month, day } = fromDayNumber(days);
+    const location = this.location === utc ? "time.UTC" : this.location.name === "Local" ? "time.Local" : `time.Location(${quoteGoString(this.location.name)})`;
+    const time = [Math.floor(clock / 3600), Math.floor(clock / 60) % 60, clock % 60, this.nanoseconds];
+    return `time.Date(${year}, time.${monthNames[month - 1]}, ${day}, ${time.join(", ")}, ${location})`;
+  }
+}
+
+const startTime = process.hrtime.bigint() - BigInt(Math.round(performance.now() * 1_000_000));
+
+interface LayoutPart {
+  readonly token: boolean;
+  readonly text: string;
+}
+
+const layoutToken = /January|Jan(?![a-z])|Monday|Mon(?![a-z])|MST|0[1-6]|002|15|1|2006|2|(?<=_)2006|_2(?!006)|__2|3|4|5|PM|pm|-070000|-07:00:00|-0700|-07:00|-07|Z070000|Z07:00:00|Z0700|Z07:00|Z07|[.,](?:0+|9+)(?!\d)/gu;
+const layouts = new Map<string, readonly LayoutPart[]>();
+
+function parseLayout(layout: string): readonly LayoutPart[] {
+  const known = layouts.get(layout);
+  if (known) return known;
+  const parts: LayoutPart[] = [];
+  let start = 0;
+  for (const { 0: text, index } of layout.matchAll(layoutToken)) {
+    if (index > start) parts.push({ token: false, text: layout.slice(start, index) });
+    parts.push({ token: true, text });
+    start = index + text.length;
+  }
+  if (start < layout.length) parts.push({ token: false, text: layout.slice(start) });
+  if (layouts.size > 1000) layouts.clear();
+  layouts.set(layout, parts);
   return parts;
 }
 
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+function padNumber(value: number, width = 2): string {
+  return `${value < 0 ? "-" : ""}${String(Math.abs(value)).padStart(width, "0")}`;
 }
 
-function tokenPattern(token: string): string {
-  if (token.startsWith(".") || token.startsWith(",")) return escapeRegex(token[0] ?? ".") + "(\\d{1,9})";
-  if (token === "2006") return "(\\d{4})";
-  if (token === "06") return "(\\d{2})";
-  if (token === "January") return "([A-Za-z]+)";
-  if (token === "Jan") return "([A-Za-z]{3})";
-  if (token === "Monday") return "([A-Za-z]+)";
-  if (token === "Mon") return "([A-Za-z]{3})";
-  if (token === "PM" || token === "pm") return "([AaPp][Mm])";
-  if (token === "MST") return "([A-Za-z]{1,5}|GMT[+-]\\d{1,2}(?::?\\d{2})?)";
-  if (token === "_2") return "( ?\\d{1,2})";
-  if (token === "__2") return "( {0,2}\\d{1,3})";
-  if (token === "002") return "(\\d{3})";
-  if (token.startsWith("Z") || token.startsWith("-")) {
-    const components = token.slice(1).split(":");
-    const offset = "[+-]" + components.map((component) => `\\d{${component.length}}`).join(escapeRegex(components.length > 1 ? ":" : ""));
-    return "(" + (token.startsWith("Z") ? "Z|" : "") + offset + ")";
-  }
-  if (["01", "02", "03", "04", "05"].includes(token)) return "(\\d{2})";
-  if (["1", "2", "3", "4", "5", "15"].includes(token)) return "(\\d{1,2})";
-  return "()";
+function formatFraction(token: string, nanoseconds: number): string {
+  const digits = padNumber(nanoseconds, 9).slice(0, token.length - 1);
+  if (token.startsWith("0", 1)) return token.charAt(0) + digits;
+  const significant = digits.replace(/0+$/u, "");
+  return significant === "" ? "" : token.charAt(0) + significant;
 }
 
-function formatToken(token: string, fields: TimeFields, fractionDigits: number): string {
-  const year = fields.year < 0 ? "-" + String(Math.abs(fields.year)).padStart(4, "0") : String(fields.year).padStart(4, "0");
-  const hour12 = fields.hour % 12 || 12;
-  if (token === "2006") return year;
-  if (token === "06") return String(Math.abs(fields.year) % 100).padStart(2, "0");
-  if (token === "January") return monthsLong[fields.month - 1] ?? "";
-  if (token === "Jan") return monthsShort[fields.month - 1] ?? "";
-  if (token === "Monday") return weekdaysLong[fields.weekday] ?? "";
-  if (token === "Mon") return weekdaysShort[fields.weekday] ?? "";
-  if (token === "01") return String(fields.month).padStart(2, "0");
-  if (token === "1") return String(fields.month);
-  if (token === "02") return String(fields.day).padStart(2, "0");
-  if (token === "2") return String(fields.day);
-  if (token === "_2") return String(fields.day).padStart(2, " ");
-  if (token === "002" || token === "__2") {
-    const dayOfYear = Math.floor((createUtcDate(fields.year, fields.month, fields.day, 0, 0, 0, 0).getTime() - createUtcDate(fields.year, 1, 1, 0, 0, 0, 0).getTime()) / 86_400_000) + 1;
-    return String(dayOfYear).padStart(3, token === "__2" ? " " : "0");
-  }
-  if (token === "15") return String(fields.hour).padStart(2, "0");
-  if (token === "3") return String(hour12);
-  if (token === "03") return String(hour12).padStart(2, "0");
-  if (token === "04") return String(fields.minute).padStart(2, "0");
-  if (token === "4") return String(fields.minute);
-  if (token === "05") return String(fields.second).padStart(2, "0");
-  if (token === "5") return String(fields.second);
-  if (token === "PM") return fields.hour >= 12 ? "PM" : "AM";
-  if (token === "pm") return fields.hour >= 12 ? "pm" : "am";
-  if (token === "MST") return fields.zoneName;
-  if (token.startsWith(".") || token.startsWith(",")) {
-    const zeroPadded = String(fields.nanosecond).padStart(9, "0");
-    let fraction = zeroPadded.slice(0, fractionDigits);
-    if (token.includes("9")) fraction = fraction.replace(/0+$/u, "");
-    return fraction ? (token[0] ?? ".") + fraction : "";
-  }
-  if (token.startsWith("Z") || token.startsWith("-")) return formatOffset(token, fields.offsetMinutes);
-  return token;
+function formatOffset(token: string, offset: number): string {
+  if (token.startsWith("Z") && offset === 0) return "Z";
+  const separator = token.includes(":") ? ":" : "";
+  const absolute = Math.abs(offset);
+  const parts = [Math.floor(absolute / 3600), Math.floor(absolute / 60) % 60, absolute % 60];
+  return (offset <= -60 ? "-" : "+") + parts.slice(0, token.replaceAll(/\D/gu, "").length / 2).map((part) => padNumber(part)).join(separator);
 }
 
-function formatOffset(token: string, offsetMinutes: number): string {
-  const isZulu = token.startsWith("Z");
-  if (isZulu && offsetMinutes === 0) return "Z";
-  const sign = offsetMinutes < 0 ? "-" : "+";
-  const absolute = Math.abs(offsetMinutes);
-  const hours = String(Math.trunc(absolute / 60)).padStart(2, "0");
-  const minutes = String(absolute % 60).padStart(2, "0");
-  const seconds = "00";
-  const colonized = token.includes(":");
-  const components = token.slice(1).split(":");
-  const hasSeconds = components.length === 3 || components.length === 1 && (components[0]?.length ?? 0) === 6;
-  if (hasSeconds) return sign + hours + (colonized ? ":" : "") + minutes + (colonized ? ":" : "") + seconds;
-  const hasMinutes = components.length > 1 || (components[0]?.length ?? 0) >= 4;
-  return sign + hours + (hasMinutes ? (colonized ? ":" : "") + minutes : "");
-}
+/** Go's time.ParseInLocation. The location counts when the text has no time zone. */
+export function parseGoTime(layout: string, source: string, location: GoLocation): GoTime {
+  let rest = source;
+  let isAfternoon: boolean | undefined;
+  let zone: GoLocation | undefined;
+  let zoneOffset: number | undefined;
+  let zoneName = "";
+  const found: { year: number; month?: number; day?: number; dayOfYear?: number; hour: number; minute: number; second: number; nanosecond: number } =
+    { year: 0, hour: 0, minute: 0, second: 0, nanosecond: 0 };
 
-function getTimeFields(date: Date, timeZone?: string): TimeFields {
-  const options: Intl.DateTimeFormatOptions = {
-    year: "numeric", month: "2-digit", day: "2-digit", weekday: "long", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  const fail = (reason: string): never => {
+    throw new Error(`parsing time ${quoteGoTimeText(source)}${reason}`);
   };
-  if (timeZone !== undefined) options.timeZone = timeZone;
-  const parts = new Intl.DateTimeFormat("en-US-u-ca-gregory-nu-latn", options).formatToParts(date);
-  const part = (type: Intl.DateTimeFormatPartTypes): string => parts.find((item) => item.type === type)?.value ?? "0";
-  let year = Number(part("year"));
-  if (parts.find((item) => item.type === "era")?.value === "BC") year = 1 - year;
-  const month = Number(part("month"));
-  const day = Number(part("day"));
-  const hour = Number(part("hour")) % 24;
-  const minute = Number(part("minute"));
-  const second = Number(part("second"));
-  const wallClock = createUtcDate(year, month, day, hour, minute, second, 0).getTime();
-  const instant = Math.floor(date.getTime() / 1000) * 1000;
-  const offsetMinutes = Math.round((wallClock - instant) / 60_000);
-  const weekday = weekdaysLong.indexOf(part("weekday"));
-  return {
-    year, month, day, hour, minute, second,
-    nanosecond: date.getUTCMilliseconds() * 1_000_000 + (parsedSubmillisecondNanoseconds.get(date) ?? 0),
-    offsetMinutes,
-    weekday: weekday < 0 ? 0 : weekday,
-    zoneName: timeZoneName(date, timeZone, offsetMinutes),
+  const failAt = (text: string, element: string): never => {
+    return fail(` as ${quoteGoTimeText(layout)}: cannot parse ${quoteGoTimeText(text)} as ${quoteGoTimeText(element)}`);
   };
-}
 
-function timeZoneName(date: Date, timeZone: string | undefined, offsetMinutes: number): string {
-  for (const locale of ["en-US", "en-GB"]) {
-    const options: Intl.DateTimeFormatOptions = { hour: "numeric", timeZoneName: "short" };
-    if (timeZone !== undefined) options.timeZone = timeZone;
-    const value = new Intl.DateTimeFormat(locale, options).formatToParts(date).find((item) => item.type === "timeZoneName")?.value;
-    if (value && /^[A-Z]{2,5}$/u.test(value)) return value;
-    const longOptions: Intl.DateTimeFormatOptions = { hour: "numeric", timeZoneName: "long" };
-    if (timeZone !== undefined) longOptions.timeZone = timeZone;
-    const longValue = new Intl.DateTimeFormat(locale, longOptions).formatToParts(date).find((item) => item.type === "timeZoneName")?.value;
-    if (longValue) {
-      const knownNames: Readonly<Record<string, string>> = {
-        "Central European Standard Time": "CET", "Central European Summer Time": "CEST",
-        "Eastern Standard Time": "EST", "Eastern Daylight Time": "EDT",
-        "Central Standard Time": "CST", "Central Daylight Time": "CDT",
-        "Mountain Standard Time": "MST", "Mountain Daylight Time": "MDT",
-        "Pacific Standard Time": "PST", "Pacific Daylight Time": "PDT",
-      };
-      const known = knownNames[longValue];
-      if (known) return known;
-      const words = longValue.replace(/\s+Time$/u, "").split(/\s+/u).filter(Boolean);
-      const abbreviation = words.map((word) => word[0] ?? "").join("") + (longValue.endsWith(" Time") ? "T" : "");
-      if (/^[A-Z]{2,6}$/u.test(abbreviation)) return abbreviation;
+  const parts = parseLayout(layout);
+  for (const [index, { token, text }] of parts.entries()) {
+    if (!token) {
+      const { matches, rest: after } = skipLiteral(rest, text);
+      rest = after;
+      if (!matches) failAt(rest, text);
+      continue;
     }
-  }
-  const sign = offsetMinutes < 0 ? "-" : "+";
-  const absolute = Math.abs(offsetMinutes);
-  return "GMT" + sign + String(Math.trunc(absolute / 60)).padStart(2, "0") + String(absolute % 60).padStart(2, "0");
-}
+    const hold = rest;
+    const take = (pattern: RegExp): string => {
+      const match = pattern.exec(rest);
+      if (!match) return failAt(hold, text);
+      rest = rest.slice(match[0].length);
+      return match[0];
+    };
+    const takeNumber = (pattern: RegExp, name: string, lowest: number, highest: number): number => {
+      const value = Number(take(pattern));
+      if (value < lowest || value > highest) fail(`: ${name} out of range`);
+      return value;
+    };
+    const takeName = (names: readonly string[]): number => {
+      const position = names.findIndex((name) => rest.slice(0, name.length).toLowerCase() === name.toLowerCase());
+      if (position < 0) failAt(hold, text);
+      rest = rest.slice(names[position]?.length);
+      return position;
+    };
+    const two = text.startsWith("0") ? /^\d\d/u : /^\d\d?/u;
 
-function resolveTimeZone(zone: string | undefined): string | undefined {
-  if (zone === undefined || zone === "Local") return undefined;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone });
-    return zone;
-  } catch {
-    return "UTC";
-  }
-}
-
-function makeDate(value: unknown): Date {
-  if (value instanceof Date) return value;
-  if (typeof value === "number") return new Date(value * 1000);
-  return new Date(String(value ?? ""));
-}
-
-export function formatGoDate(layout: string, value: unknown, zone?: string): string {
-  const date = makeDate(value);
-  if (!Number.isFinite(date.getTime())) return "";
-  const fields = zone === undefined ? getGoTimeFields(date) : getTimeFields(date, resolveTimeZone(zone));
-  return tokenizeLayout(layout).map((part) => {
-    if (part.kind === "literal") return part.text;
-    const fractionLength = part.text.match(/[09]+$/u)?.[0]?.length ?? 0;
-    return formatToken(part.text, fields, fractionLength);
-  }).join("");
-}
-
-export function addGoDateDuration(date: Date, durationMilliseconds: number): Date {
-  const wholeMilliseconds = Math.trunc(durationMilliseconds);
-  const fractionalNanoseconds = Math.round((durationMilliseconds - wholeMilliseconds) * 1_000_000);
-  const combinedNanoseconds = (parsedSubmillisecondNanoseconds.get(date) ?? 0) + fractionalNanoseconds;
-  const millisecondCarry = Math.floor(combinedNanoseconds / 1_000_000);
-  const remainderNanoseconds = combinedNanoseconds - millisecondCarry * 1_000_000;
-  const result = new Date(date.getTime() + wholeMilliseconds + millisecondCarry);
-  parsedSubmillisecondNanoseconds.set(result, remainderNanoseconds);
-  const offset = parsedTimeOffsets.get(date);
-  if (offset !== undefined) parsedTimeOffsets.set(result, offset);
-  return result;
-}
-
-export function parseGoDate(layout: string, value: string, must: boolean): Date {
-  const parts = tokenizeLayout(layout);
-  const groups: string[] = [];
-  let pattern = "^";
-  for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
-    const part = parts[partIndex];
-    if (!part) continue;
-    if (part.kind === "literal") pattern += escapeRegex(part.text);
-    else {
-      pattern += tokenPattern(part.text);
-      groups.push(part.text);
-      const next = parts[partIndex + 1];
-      const nextIsFraction = next?.kind === "token" && (next.text.startsWith(".") || next.text.startsWith(","));
-      if ((part.text === "05" || part.text === "5") && !nextIsFraction) {
-        pattern += "(?:[.,](\\d{1,9}))?";
-        groups.push("implicitFraction");
+    switch (text) {
+      case "2006": found.year = Number(take(/^\d{4}/u)); break;
+      case "06": {
+        // Go also reads a sign here.
+        const year = Number(take(/^(?:\d\d|[+-]\d)/u));
+        found.year = year + (year >= 69 ? 1900 : 2000);
+        break;
       }
+      case "January": found.month = takeName(monthNames) + 1; break;
+      case "Jan": found.month = takeName(monthNames.map((name) => name.slice(0, 3))) + 1; break;
+      case "Monday": takeName(weekdayNames); break;
+      case "Mon": takeName(weekdayNames.map((name) => name.slice(0, 3))); break;
+      case "01": case "1": found.month = takeNumber(two, "month", 1, 12); break;
+      case "_2": rest = rest.replace(/^ /u, ""); found.day = Number(take(/^\d\d?/u)); break;
+      case "02": case "2": found.day = Number(take(two)); break;
+      case "__2": rest = rest.replace(/^ {1,2}/u, ""); found.dayOfYear = Number(take(/^\d{1,3}/u)); break;
+      case "002": found.dayOfYear = Number(take(/^\d{3}/u)); break;
+      case "15": found.hour = takeNumber(/^\d\d?/u, "hour", 0, 23); break;
+      case "03": case "3": found.hour = takeNumber(two, "hour", 0, 12); break;
+      case "04": case "4": found.minute = takeNumber(two, "minute", 0, 59); break;
+      case "05": case "5": {
+        found.second = takeNumber(two, "second", 0, 59);
+        // A fraction is fine even when the layout has none.
+        const next = parts.slice(index + 1).find((part) => part.token)?.text ?? "";
+        if (!/^[.,]/u.test(next) && /^[.,]\d/u.test(rest)) found.nanosecond = readFraction(take(/^[.,]\d+/u));
+        break;
+      }
+      case "PM": isAfternoon = take(/^(?:PM|AM)/u) === "PM"; break;
+      case "pm": isAfternoon = take(/^(?:pm|am)/u) === "pm"; break;
+      case "MST":
+        if (rest.startsWith("UTC")) {
+          zone = utc;
+          rest = rest.slice(3);
+        } else zoneName = take(/^(?=.{3})(?:ChST|MeST|GMT(?:[+-](?:0*(?:1\d|2[0-3]|\d))(?!\d))?|[+-]0*(?:1\d|2[0-3]|\d)(?!\d)|(?:[A-Z]{4}T|[A-Z]{3}T|WITA|[A-Z]{3})(?![A-Z]))/u);
+        break;
+      default:
+        if (/^[.,]/u.test(text)) {
+          // Only nine digits count, and what stands in place of further ones doesn't matter.
+          if (text.startsWith("0", 1)) found.nanosecond = readFraction(take(new RegExp(`^[.,]\\d{${Math.min(text.length - 1, 9)}}.{${Math.max(text.length - 10, 0)}}`, "su")));
+          else if (/^[.,]\d/u.test(rest)) found.nanosecond = readFraction(take(/^[.,]\d+/u));
+        } else if (text.startsWith("Z") && rest.startsWith("Z")) {
+          rest = rest.slice(1);
+          zone = utc;
+        } else {
+          const separator = text.includes(":") ? ":" : "";
+          const count = text.replaceAll(/\D/gu, "").length / 2;
+          const offset = take(new RegExp(`^.${Array.from({ length: count }, () => "..").join(separator)}`, "su"));
+          const parts = offset.slice(1).match(separator === "" ? /../gsu : /..(?=:|$)/gsu) ?? [];
+          const isNumber = parts.map((part) => /^\d\d$/u.test(part));
+          const [hours = 0, minutes = 0, seconds = 0] = parts.map((part, position) => isNumber.slice(0, position + 1).every(Boolean) ? Number(part) : 0);
+          if (seconds > 60) fail(": time zone offset second out of range");
+          if (minutes > 60) fail(": time zone offset minute out of range");
+          if (hours > 24) fail(": time zone offset hour out of range");
+          if (!isNumber.every(Boolean) || !/^[+-]/u.test(offset)) failAt(hold, text);
+          zoneOffset = ((hours * 60 + minutes) * 60 + seconds) * (offset.startsWith("-") ? -1 : 1);
+        }
     }
   }
-  pattern += "$";
-  const match = new RegExp(pattern, "iu").exec(value);
-  const fail = (): Date => {
-    if (must) throw new Error(`cannot parse date ${JSON.stringify(value)} with layout ${JSON.stringify(layout)}`);
-    return zeroDate();
+  if (rest !== "") fail(`: extra text: ${quoteGoTimeText(rest)}`);
+
+  if (isAfternoon === true && found.hour < 12) found.hour += 12;
+  else if (isAfternoon === false && found.hour === 12) found.hour = 0;
+  if (found.dayOfYear !== undefined) {
+    if (found.dayOfYear < 1 || found.dayOfYear > (isLeapYear(found.year) ? 366 : 365)) fail(": day-of-year out of range");
+    const { month, day } = fromDayNumber(toDayNumber({ year: found.year, month: 1, day: found.dayOfYear }));
+    if (found.month !== undefined && found.month !== month) fail(": day-of-year does not match month");
+    if (found.day !== undefined && found.day !== day) fail(": day-of-year does not match day");
+    Object.assign(found, { month, day });
+  }
+  const { month = 1, day = 1 } = found;
+  if (day < 1 || day > getDaysInMonth(found.year, month)) fail(": day out of range");
+
+  const clock = { ...found, month, day };
+  if (zone) return GoTime.from(clock, zone);
+  if (zoneOffset === undefined && zoneName === "") return GoTime.from(clock, location);
+  const { seconds, nanoseconds } = GoTime.from(clock, utc);
+  if (zoneOffset !== undefined) {
+    const period = location.lookup(seconds - zoneOffset);
+    const isLocal = period.offset === zoneOffset && (zoneName === "" || period.name === zoneName);
+    return new GoTime(seconds - zoneOffset, nanoseconds, isLocal ? location : createFixedZone(zoneName, zoneOffset));
+  }
+  const offset = location.lookupName(zoneName, seconds);
+  if (offset !== undefined) return new GoTime(seconds - offset, nanoseconds, location);
+  // An unknown abbreviation counts as UTC, except for names such as "GMT+3".
+  return new GoTime(seconds, nanoseconds, createFixedZone(zoneName, /^GMT./u.test(zoneName) ? Number(zoneName.slice(3)) * 3600 : 0));
+}
+
+/** Compares text with the fixed part of a layout. Any number of spaces matches any other. */
+function skipLiteral(source: string, literal: string): { readonly matches: boolean; readonly rest: string } {
+  let rest = source;
+  for (let index = 0; index < literal.length;) {
+    if (literal[index] === " ") {
+      if (rest !== "" && !rest.startsWith(" ")) return { matches: false, rest };
+      while (literal[index] === " ") index += 1;
+      rest = rest.replace(/^ +/u, "");
+    } else if (rest.charAt(0) === literal[index]) {
+      rest = rest.slice(1);
+      index += 1;
+    } else return { matches: false, rest };
+  }
+  return { matches: true, rest };
+}
+
+function readFraction(text: string): number {
+  return Number(text.slice(1, 10).padEnd(9, "0"));
+}
+
+/** Go's text for a time.Duration, such as "1h30m0s". */
+export function formatGoDuration(nanoseconds: bigint): string {
+  const sign = nanoseconds < 0n ? "-" : "";
+  const value = nanoseconds < 0n ? -nanoseconds : nanoseconds;
+  const divide = (divisor: bigint, digits: number): string => {
+    const fraction = String(value % divisor).padStart(digits, "0").replace(/0+$/u, "");
+    return fraction === "" ? "" : `.${fraction}`;
   };
-  if (!match) return fail();
-
-  let year = 0;
-  let month = 1;
-  let day = 1;
-  let hour = 0;
-  let minute = 0;
-  let second = 0;
-  let nanosecond = 0;
-  let hourIs12 = false;
-  let meridiem = "";
-  let dayOfYear: number | undefined;
-  let numericOffset: number | undefined;
-  let abbreviationOffset: number | undefined;
-  let zoneAbbreviation: string | undefined;
-  let monthWasSet = false;
-  let dayWasSet = false;
-  let groupIndex = 0;
-
-  for (const token of groups) {
-    const captured = match[++groupIndex] ?? "";
-    const number = Number(captured.trim());
-    if (token === "2006") year = number;
-    else if (token === "06") year = number >= 69 ? 1900 + number : 2000 + number;
-    else if (token === "January" || token === "Jan") {
-      const matchIndex = (token === "January" ? monthsLong : monthsShort).findIndex((name) => name.toLowerCase() === captured.toLowerCase());
-      if (matchIndex < 0) return fail();
-      month = matchIndex + 1;
-      monthWasSet = true;
-    } else if (token === "01" || token === "1") {
-      month = number;
-      monthWasSet = true;
-    } else if (token === "002" || token === "__2") dayOfYear = number;
-    else if (token === "02" || token === "2" || token === "_2") {
-      day = number;
-      dayWasSet = true;
-    } else if (token === "15") hour = number;
-    else if (token === "03" || token === "3") {
-      hour = number;
-      hourIs12 = true;
-    } else if (token === "04" || token === "4") minute = number;
-    else if (token === "05" || token === "5") second = number;
-    else if (token === "PM" || token === "pm") meridiem = captured.toLowerCase();
-    else if (token === "MST") {
-      zoneAbbreviation = captured;
-      abbreviationOffset = parseZoneOffset(captured);
-    }
-    else if (token.startsWith(".") || token.startsWith(",") || token === "implicitFraction") {
-      nanosecond = captured ? Number((captured + "000000000").slice(0, 9)) : 0;
-    }
-    else if (token.startsWith("Z") || token.startsWith("-")) {
-      numericOffset = parseNumericOffset(captured);
-      if (numericOffset === undefined) return fail();
-    }
-  }
-
-  if (dayOfYear !== undefined && !monthWasSet && !dayWasSet) {
-    const maxDay = isLeapYear(year) ? 366 : 365;
-    if (dayOfYear < 1 || dayOfYear > maxDay) return fail();
-    const date = createUtcDate(year, 1, dayOfYear, 0, 0, 0, 0);
-    month = date.getUTCMonth() + 1;
-    day = date.getUTCDate();
-  }
-  if (hourIs12) {
-    if (hour < 1 || hour > 12) return fail();
-    if (meridiem === "pm" && hour < 12) hour += 12;
-    if (meridiem === "am" && hour === 12) hour = 0;
-  }
-  const millisecond = Math.trunc(nanosecond / 1_000_000);
-  if (!validDateFields(year, month, day, hour, minute, second, millisecond)) return fail();
-  let date: Date;
-  if (numericOffset !== undefined) {
-    date = createUtcDate(year, month, day, hour, minute, second, millisecond - numericOffset * 60_000);
-  } else if (zoneAbbreviation !== undefined) {
-    const localDate = createLocalDate(year, month, day, hour, minute, second, millisecond);
-    const abbreviation = zoneAbbreviation.toUpperCase();
-    const localZoneNames = [
-      getTimeFields(localDate).zoneName,
-      getTimeFields(createLocalDate(year, 1, 15, 12, 0, 0, 0)).zoneName,
-      getTimeFields(createLocalDate(year, 7, 15, 12, 0, 0, 0)).zoneName,
-    ].map((name) => name.toUpperCase());
-    if (localZoneNames.includes(abbreviation)) date = localDate;
-    else if (abbreviationOffset !== undefined) date = createUtcDate(year, month, day, hour, minute, second, millisecond - abbreviationOffset * 60_000);
-    else date = createUtcDate(year, month, day, hour, minute, second, millisecond);
-  } else {
-    date = createLocalDate(year, month, day, hour, minute, second, millisecond);
-  }
-  parsedSubmillisecondNanoseconds.set(date, nanosecond % 1_000_000);
-  if (numericOffset !== undefined) parsedTimeOffsets.set(date, numericOffset);
-  else if (zoneAbbreviation !== undefined && abbreviationOffset !== undefined) parsedTimeOffsets.set(date, abbreviationOffset);
-  return date;
-}
-
-function parseNumericOffset(value: string): number | undefined {
-  if (value === "Z") return 0;
-  const match = /^([+-])(\d{2})(?::?(\d{2}))?(?::?(\d{2}))?$/u.exec(value);
-  if (!match) return undefined;
-  const sign = match[1] === "-" ? -1 : 1;
-  const hours = Number(match[2]);
-  const minutes = Number(match[3] ?? 0);
-  const seconds = Number(match[4] ?? 0);
-  if (hours > 23 || minutes > 59 || seconds > 59) return undefined;
-  return sign * (hours * 60 + minutes + seconds / 60);
-}
-
-function parseZoneOffset(value: string): number | undefined {
-  const numeric = /^GMT([+-])(\d{1,2})(?::?(\d{2}))?$/iu.exec(value);
-  if (numeric) {
-    const sign = numeric[1] === "-" ? -1 : 1;
-    return sign * (Number(numeric[2]) * 60 + Number(numeric[3] ?? 0));
-  }
-  return undefined;
-}
-
-function validDateFields(year: number, month: number, day: number, hour: number, minute: number, second: number, millisecond: number): boolean {
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return false;
-  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && second >= 0 && second <= 59 && millisecond >= 0 && millisecond <= 999;
-}
-
-function isLeapYear(year: number): boolean {
-  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-}
-
-function daysInMonth(year: number, month: number): number {
-  if (month === 2) return isLeapYear(year) ? 29 : 28;
-  return [4, 6, 9, 11].includes(month) ? 30 : 31;
-}
-
-function createUtcDate(year: number, month: number, day: number, hour: number, minute: number, second: number, millisecond: number): Date {
-  const date = new Date(0);
-  date.setUTCFullYear(year, month - 1, day);
-  date.setUTCHours(hour, minute, second, millisecond);
-  return date;
-}
-
-function createLocalDate(year: number, month: number, day: number, hour: number, minute: number, second: number, millisecond: number): Date {
-  const date = new Date(0);
-  date.setFullYear(year, month - 1, day);
-  date.setHours(hour, minute, second, millisecond);
-  return date;
-}
-
-function zeroDate(): Date {
-  return createUtcDate(1, 1, 1, 0, 0, 0, 0);
+  if (value === 0n) return "0s";
+  if (value < 1_000n) return `${sign}${value}ns`;
+  if (value < 1_000_000n) return `${sign}${value / 1_000n}${divide(1_000n, 3)}µs`;
+  if (value < nanosecondsPerSecond) return `${sign}${value / 1_000_000n}${divide(1_000_000n, 6)}ms`;
+  const seconds = value / nanosecondsPerSecond;
+  const minutes = seconds / 60n;
+  const hours = minutes / 60n;
+  return `${sign}${hours > 0n ? `${hours}h` : ""}${minutes > 0n ? `${minutes % 60n}m` : ""}${seconds % 60n}${divide(nanosecondsPerSecond, 9)}s`;
 }

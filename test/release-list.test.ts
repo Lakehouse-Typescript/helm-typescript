@@ -53,8 +53,8 @@ test("supports Kubernetes label selector operators and absent labels", async () 
 });
 
 test("rejects invalid release selectors", async () => {
-  await assert.rejects(listReleases({ selector: "env in ()" }, storage([])), /invalid selector/u);
-  await assert.rejects(listReleases({ selector: "bad/key/name=value" }, storage([])), /invalid selector/u);
+  await assert.rejects(listReleases({ selector: "env in (" }, storage([])), /unable to parse requirement: found '', expected: ',', '\)' or identifier/u);
+  await assert.rejects(listReleases({ selector: "bad/key/name=value" }, storage([])), /unable to parse requirement: <nil>: Invalid value: "bad\/key\/name"/u);
 });
 
 test("preserves Helm's status filters and superseded history behavior", async () => {
@@ -103,7 +103,7 @@ test("formats list outputs and Go time layouts", async () => {
   assert.equal(formatReleaseList(rows, { short: true, output: "json" }), '["api"]\n');
   assert.match(formatReleaseList(rows, { output: "yaml" }), /^- app_version: 4\.5\.6\n  chart: api-1\.2\.3\n  name: api\n/u);
   assert.match(formatReleaseList(rows), /\t/u);
-  assert.equal(formatReleaseList([], { noHeaders: true }), "");
+  assert.equal(formatReleaseList([], { noHeaders: true }), "\n");
   assert.match(formatReleaseList([], { output: "yaml" }), /^\[\]\n$/u);
   assert.match(formatReleaseList(rows, { colorMode: "always" }), /\u001b\[36mdefault\u001b\[0m/u);
 });

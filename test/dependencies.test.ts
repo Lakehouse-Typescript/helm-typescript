@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./isolated-home.js";
 import { formatChartDependencyList, listChartDependencies } from "../src/dependencies.js";
 import { packageChart } from "../src/package.js";
 

@@ -90,7 +90,7 @@ function validateChartName(chartName: string): void {
 async function readStarterFiles(starterPath: string, chartName: string, apiVersion: "v2" | "v3"): Promise<Map<string, Buffer>> {
   let chart: HelmChart;
   try {
-    chart = await loadChart(starterPath);
+    chart = await loadChart(starterPath, { anyApiVersion: true });
   } catch (error) {
     const detail = isMissingFile(error)
       ? `stat ${starterPath}: no such file or directory`
@@ -112,7 +112,7 @@ async function readStarterFiles(starterPath: string, chartName: string, apiVersi
     outputFiles.set(template.name, replaceChartPlaceholder(template.data, chartName));
   }
   for (const file of chart.files) {
-    if (file.name === "Chart.lock" || file.name === "values.schema.json") continue;
+    if (file.name === "Chart.lock") continue;
     outputFiles.set(file.name, file.data);
   }
   for (const dependency of chart.dependencies) {

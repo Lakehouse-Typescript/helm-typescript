@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./isolated-home.js";
 import { formatChartHubSearchResults, searchChartHub } from "../src/search-hub.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
@@ -46,7 +47,7 @@ test("search hub sends Helm-compatible queries and maps chart results", async ()
     const results = await searchChartHub(["maria", "db"], { endpoint: searchEndpoint });
 
     assert.equal(requestUrl, "/prefix/api/chartsvc/v1/charts/search?q=maria+db");
-    assert.equal(userAgent, "Helm/4.3");
+    assert.equal(userAgent, "Helm/4.3.3");
     assert.deepEqual(results, [
       {
         url: "https://artifacthub.io/packages/helm/stable/phpmyadmin",

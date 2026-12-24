@@ -13,6 +13,14 @@ export function helmDataHome(): string {
   return helmHomePath("HELM_DATA_HOME", "XDG_DATA_HOME", "data");
 }
 
+export function defaultRepositoryConfigPath(): string {
+  return process.env.HELM_REPOSITORY_CONFIG || path.join(helmConfigHome(), "repositories.yaml");
+}
+
+export function defaultRepositoryCachePath(): string {
+  return process.env.HELM_REPOSITORY_CACHE || path.join(helmCacheHome(), "repository");
+}
+
 function helmHomePath(helmVariable: string, xdgVariable: string, category: "cache" | "config" | "data"): string {
   const helmHome = process.env[helmVariable];
   if (helmHome) return helmHome;

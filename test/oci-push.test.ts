@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./isolated-home.js";
 import { pullChart } from "../src/pull.js";
 import { pushOciChart } from "../src/oci-registry.js";
 import { packageChart } from "../src/package.js";
@@ -26,7 +27,7 @@ test("push uploads OCI chart layers and adjacent provenance, then pulls the same
     const configPath = await writeRegistryConfig(root, registry.authority);
 
     let output = "";
-    const result = await pushOciChart(chartPath, `${registry.remote}/`, {
+    const result = await pushOciChart(chartPath, registry.remote, {
       registryConfig: configPath,
       plainHttp: true,
       onMessage: (message) => output += message,

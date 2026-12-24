@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./isolated-home.js";
 import {
   addChartRepository,
   downloadRepositoryContent,
@@ -18,22 +19,9 @@ import {
   updateChartRepositories,
 } from "../src/repositories.js";
 import { packageChart } from "../src/package.js";
-import { parseRepositoryYaml } from "../src/repository-yaml.js";
 import { parseYamlDocument } from "../src/yaml.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
-
-test("reads repository YAML with Helm scalar and document rules", () => {
-  const sources = [
-    "apiVersion: v1\ngenerated: 2026-12-22T10:00:00Z\nentries: {sample: [{name: sample, version: '1.0.0'}]}\n",
-    "yes: yes\nmode: 0400\ncreated: 2026-12-22\nrepeat: first\nrepeat: last\n",
-    "base: &base {enabled: on}\nitem: {<<: *base, name: sample}\n",
-    "clock: 1:30\nvalue: 1e3\n",
-    "leading: 08\nother: 09\n",
-    "first: value\n---\nsecond: value\n",
-  ];
-  for (const source of sources) assert.deepEqual(parseRepositoryYaml(source, "index"), parseYamlDocument(source, "index"));
-});
 
 test("repository add, list, update, and remove manage Helm-compatible configuration and cache files", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-repositories-"));
@@ -217,6 +205,7 @@ test("repository indexes accept an absent entries mapping and initialize missing
   const mergePath = path.join(root, "previous", "index.json");
   try {
     await mkdir(repositoryPath);
+    await mkdir(path.dirname(mergePath));
     const loaded = await loadRepositoryIndexFile("apiVersion: v1\n", "empty index");
     assert.deepEqual(loaded.entries, {});
     const nullEntries = await loadRepositoryIndexFile("apiVersion: v1\nentries: null\n", "null entries index");
@@ -263,8 +252,9 @@ entries:
     assert.deepEqual(validated.entries["invalid-type"], []);
     assert.deepEqual(validated.entries.empty, []);
     assert.equal(warnings.length, 2);
-    assert.match(warnings[0] ?? "", /invalid-type.*chart\.metadata\.type must be application or library/u);
-    assert.match(warnings[1] ?? "", /empty entry/u);
+    assert.match(warnings.join(""), /name=invalid-type.*\n/u);
+    assert.match(warnings.join(""), /chart\.metadata\.type must be application or library/u);
+    assert.match(warnings.join(""), /empty entry" name=empty/u);
 
     await assert.rejects(
       loadRepositoryIndexFile("apiVersion: v1\nentries:\n  sample:\n  - name: sample\n    version: 1.0.0\n    extension: custom\n", "strict index"),
@@ -272,13 +262,13 @@ entries:
     );
     await assert.rejects(
       loadRepositoryIndexFile("apiVersion: v1\nentries:\n  sample:\n  - name: 123\n    version: 1.0.0\n  - name: sample\n    version: 2.0.0\n", "typed index"),
-      /field "name" must be a string/u,
+      /cannot unmarshal number into Go struct field ChartVersion\.entries\.Metadata\.name of type string/u,
     );
     const jsonIndex = await loadRepositoryIndexFile(
       JSON.stringify({ apiVersion: "v1", entries: { sample: [{ name: "sample", version: "1.0.0", extension: "custom" }] } }),
       "json index",
     );
-    assert.equal(jsonIndex.entries.sample?.[0]?.extension, "custom");
+    assert.deepEqual(jsonIndex.entries.sample?.map(({ version }) => version), ["1.0.0"], "JSON may have unknown fields");
     const sorted = await loadRepositoryIndexFile(`apiVersion: v1
 entries:
   sample:
@@ -393,7 +383,7 @@ test("repository downloads enforce their configured response size limit", async 
         insecure_skip_tls_verify: false,
         pass_credentials_all: false,
       }, 5_000, 4),
-      /response body exceeds the maximum size of 4 bytes/u,
+      /exceeds maximum allowed size of 4 bytes/u,
     );
   } finally {
     await close(server);
@@ -418,7 +408,7 @@ test("repository downloads use Helm's 1 GiB default response limit", async () =>
         insecure_skip_tls_verify: false,
         pass_credentials_all: false,
       }),
-      /response body exceeds the maximum size of 1073741824 bytes/u,
+      /exceeds maximum allowed size of 1073741824 bytes/u,
     );
   } finally {
     await close(server);
@@ -440,7 +430,7 @@ test("repository request timeouts reject cleanly", async () => {
         insecure_skip_tls_verify: false,
         pass_credentials_all: false,
       }, 25, 4),
-      /request timed out after 25ms/u,
+      /context deadline exceeded \(Client\.Timeout exceeded while awaiting headers\)/u,
     );
   } finally {
     await close(server);

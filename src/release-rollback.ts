@@ -1,58 +1,37 @@
+import type { ColorMode } from "./environment.js";
 import { runHelmReleaseOperation } from "./error-definitions.js";
-import { isRecord } from "./record.js";
-import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
-import { KubernetesObjectApi, VersionApi } from "@kubernetes/client-node";
+import { errorMessage, withErrorPrefix } from "./go-errors.js";
+import { quoteGoString } from "./go-quote.js";
+import { formatGoLocalTime } from "./go-timestamp.js";
+import { checkUpdateSettings, deleteResources, updateResources, type UpdateSettings } from "./kubernetes-apply.js";
+import type { KubernetesResource } from "./kubernetes-resources.js";
+import { createWaiter } from "./kubernetes-wait.js";
+import { runHooks } from "./release-hooks.js";
+import { assertReleaseName } from "./release-names.js";
+import { markOwnership } from "./release-ownership.js";
 import {
-  applyResource,
-  executeReleaseHookEvent,
-  formatLocalTimestamp,
-  parseResources,
-  readResource,
-  resolveHelmWaitStrategy,
-  validateReleaseName,
-  waitForResources,
-  withReleaseMetadata,
-  type HelmWaitSetting,
-  type InstallChartOptions,
-} from "./release-install.js";
-import { getHelmEnvironment } from "./environment.js";
-import { withoutReleaseSignal } from "./release-signals.js";
-import {
-  createHelmKubeConfig,
-  getKubernetesServerVersion,
-  getHelmKubeGroups,
-  getHelmKubeRateLimitOptions,
-  getHelmKubeRequestRateLimiter,
-  installHelmKubeTransport,
-  KubernetesReleaseStorage,
-  type HelmReleaseStorageOptions,
-  type HelmReleaseStorageRecord,
-  type HelmStoredRelease,
-  type HelmStoredReleaseChart,
-  type HelmStoredReleaseHook,
-  type WritableReleaseStorage,
-} from "./release-storage.js";
-import {
-  pruneReleaseHistoryBeforeCreate,
-  releaseResourceHasKeepPolicy,
-  releaseResourceKey,
-} from "./release-upgrade.js";
+  getApplyMethod, getFailure, getHistoryMaximum, getHookSettings, resolveServerSideApply,
+  type HelmDryRun, type ReleaseChangeOptions, type ServerSideApplySetting,
+} from "./release-plan.js";
+import type { HelmStoredRelease } from "./release-record.js";
+import type { ActiveRelease } from "./release-records.js";
+import { ReleaseSession } from "./release-session.js";
+import { KubernetesReleaseStorage, type WritableReleaseStorage } from "./release-storage.js";
 
-export interface RollbackReleaseOptions extends HelmReleaseStorageOptions {
+export interface RollbackReleaseOptions extends ReleaseChangeOptions {
   readonly releaseName: string;
+  /** The revision to go back to. Without one, or with zero, this is the one before the last. */
   readonly revision?: number;
+  /** At most 256 characters. */
   readonly description?: string;
-  readonly dryRun?: "none" | "client" | "server";
-  readonly disableHooks?: boolean;
-  readonly serverSideApply?: boolean | "auto";
-  readonly forceReplace?: boolean;
-  readonly forceConflicts?: boolean;
+  readonly dryRun?: HelmDryRun;
+  /** Lets the server work out the changes. With "auto", the default, this is done as for the revision that comes back. */
+  readonly serverSideApply?: ServerSideApplySetting;
+  /** Deletes objects that a failed rollback created. */
   readonly cleanupOnFail?: boolean;
-  readonly wait?: HelmWaitSetting;
-  readonly waitForJobs?: boolean;
-  readonly timeoutMs?: number;
+  /** How many revisions are kept. Zero means all. The default is ten. */
   readonly historyMax?: number;
-  readonly colorMode?: "never" | "auto" | "always";
+  readonly colorMode?: ColorMode;
 }
 
 export interface RollbackReleaseResult {
@@ -60,234 +39,138 @@ export interface RollbackReleaseResult {
   readonly output: string;
 }
 
-const systemLabels = new Set(["name", "owner", "status", "version", "createdAt", "modifiedAt"]);
-
+/** Brings a release back to an earlier revision. This makes a new revision. */
 export async function rollbackRelease(
   options: RollbackReleaseOptions,
   storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
 ): Promise<RollbackReleaseResult> {
-  return runHelmReleaseOperation("rollback", options.signal, () => rollbackReleaseInternal(options, storage));
+  return runHelmReleaseOperation("rollback", options.signal, async () => {
+    const release = await rollBack(new ReleaseSession(options, storage), options);
+    return { release, output: "Rollback was a success! Happy Helming!\n" };
+  });
 }
 
-async function rollbackReleaseInternal(
-  options: RollbackReleaseOptions,
-  storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
-): Promise<RollbackReleaseResult> {
-  options.signal?.throwIfAborted();
-  const releaseName = options.releaseName;
-  if (options.description !== undefined && [...options.description].length > 256) {
-    throw new Error(`description must be 256 characters or less, got ${[...options.description].length}`);
-  }
-  const namespace = options.namespace ?? (getHelmEnvironment(options).HELM_NAMESPACE || "default");
-  const dryRun = options.dryRun ?? "none";
-  const kubeConfig = createHelmKubeConfig({ ...options, namespace });
-  const versionApi = kubeConfig.makeApiClient(VersionApi);
-  installHelmKubeTransport(versionApi, { groups: getHelmKubeGroups(options), ...getHelmKubeRateLimitOptions(options) });
-  await getKubernetesServerVersion(versionApi, kubeConfig);
+const maxDescriptionLength = 256;
 
-  validateReleaseName(releaseName);
-  if (options.revision !== undefined && (!Number.isSafeInteger(options.revision) || options.revision < 0)) {
-    throw new Error("invalid release revision");
-  }
-  const historyMax = options.historyMax ?? Number(getHelmEnvironment(options).HELM_MAX_HISTORY ?? "10");
-  if (!Number.isSafeInteger(historyMax) || historyMax < 0) throw new Error("history maximum must be a non-negative integer");
-  const releases = (await storage.list({ ...options, namespace }))
-    .filter((release) => release.name === releaseName && release.namespace === namespace)
-    .sort((left, right) => right.revision - left.revision);
-  const currentRelease = releases[0];
-  if (!currentRelease) throw new Error(`release: not found`);
-  const targetRevision = options.revision === undefined || options.revision === 0
-    ? currentRelease.revision - 1
-    : options.revision;
-  const previousRelease = releases.find((release) => release.revision === targetRevision);
-  if (!previousRelease) throw new Error(`release has no ${targetRevision} version`);
+export async function rollBack(session: ReleaseSession, options: RollbackReleaseOptions): Promise<HelmStoredRelease> {
+  const { releaseName: name, revision: wantedRevision = 0, description = "", dryRun = "none" } = options;
+  const { log, records } = session;
+  const { length } = [...description];
+  if (length > maxDescriptionLength) throw new Error(`description must be ${maxDescriptionLength} characters or less, got ${length}`);
+  const historyMax = getHistoryMaximum(options);
+  await session.checkReachable();
+  log.debug("preparing rollback", ["name", name]);
+  assertReleaseName(name, "prepareRollback: Release name is invalid");
+  if (!Number.isSafeInteger(wantedRevision) || wantedRevision < 0) throw new Error("invalid release revision");
+  const current = await records.getLast(name);
+  const revision = wantedRevision === 0 ? current.revision - 1 : wantedRevision;
+  const history = await records.getHistory(name);
+  if (!history.some((candidate) => candidate.revision === revision)) throw new Error(`release has no ${revision} version`);
+  log.debug("rolling back", ["name", name], ["currentVersion", current.revision], ["targetVersion", revision]);
+  const previous = await records.get(name, revision);
+  const isServerSide = resolveServerSideApply(options.serverSideApply, previous.applyMethod);
+  const updateSettings: UpdateSettings = {
+    isServerSide,
+    forcesConflicts: options.forceConflicts === true,
+    replacesObjects: options.forceReplace === true,
+    upgradesFieldManager: true,
+  };
+  checkUpdateSettings(updateSettings);
 
-  const serverSideApply = options.serverSideApply === "auto" || options.serverSideApply === undefined
-    ? previousRelease.applyMethod === "ssa"
-    : options.serverSideApply;
-  if (options.forceConflicts && !serverSideApply) throw new Error("forceConflicts enabled when serverSideApply disabled");
-  if (options.forceReplace && (serverSideApply || options.forceConflicts)) throw new Error("forceReplace cannot be used with serverSideApply or forceConflicts");
-
-  const revision = currentRelease.revision + 1;
-  const timestamp = formatLocalTimestamp(new Date());
-  const description = options.description ?? `Rollback to ${targetRevision}`;
-  const record: HelmReleaseStorageRecord = {
-    name: releaseName,
-    namespace,
-    revision,
+  const { deleted: _deleted, firstDeployed: _firstDeployed, ...restored } = previous;
+  const release: ActiveRelease = {
+    ...restored,
+    namespace: current.namespace,
+    revision: current.revision + 1,
     status: "pending-rollback",
-    ...(currentRelease.firstDeployed === undefined ? {} : { firstDeployed: currentRelease.firstDeployed }),
-    lastDeployed: timestamp,
-    description,
-    rollbackRevision: targetRevision,
-    ...(previousRelease.chart === undefined ? {} : { chart: previousRelease.chart }),
-    ...(previousRelease.config === undefined ? {} : { config: previousRelease.config }),
-    ...(previousRelease.manifest === undefined ? {} : { manifest: previousRelease.manifest }),
-    ...(previousRelease.notes === undefined ? {} : { notes: previousRelease.notes }),
-    ...(previousRelease.hooks === undefined ? {} : { hooks: previousRelease.hooks }),
-    ...(previousRelease.applyMethod === undefined ? {} : { applyMethod: previousRelease.applyMethod }),
-    labels: userLabels(previousRelease.labels),
+    description: description || `Rollback to ${revision}`,
+    rollbackRevision: revision,
+    applyMethod: getApplyMethod(isServerSide),
+    ...(current.firstDeployed === undefined ? {} : { firstDeployed: current.firstDeployed }),
+    lastDeployed: formatGoLocalTime(new Date()),
   };
-
-  const release = toStoredRelease(record);
-  if (dryRun !== "none") return { release, output: "Rollback was a success! Happy Helming!\n" };
-
-  await pruneReleaseHistoryBeforeCreate(storage, releases, releaseName, historyMax, { ...options, namespace });
-  await storage.create(record, { ...options, namespace });
-  const activeRecord = record;
-  const createdResources: Record<string, unknown>[] = [];
-  const api = HelmKubernetesObjectApi.makeApiClient(kubeConfig);
-  installHelmKubeTransport(api, { groups: getHelmKubeGroups(options), ...getHelmKubeRateLimitOptions(options) });
-  const currentResources = parseResources(currentRelease.manifest ?? "");
-  const currentByKey = new Map(currentResources.map((resource) => [releaseResourceKey(resource, namespace), resource]));
-  const targetResources = parseResources(previousRelease.manifest ?? "").map((resource) => withReleaseMetadata(resource, releaseName, namespace));
-  const targetKeys = new Set(targetResources.map((resource) => releaseResourceKey(resource, namespace)));
-  let runningRecord = activeRecord;
-
-  try {
-    if (!options.disableHooks) {
-      runningRecord = await executeReleaseHookEvent(api, "pre-rollback", runningRecord, { ...options, namespace, serverSideApply }, storage);
-    }
-    for (const resource of targetResources) {
-      const existing = await readResource(api, resource);
-      if (!existing) createdResources.push(resource);
-      await applyRollbackResource(api, resource, options, serverSideApply, existing, currentByKey.get(releaseResourceKey(resource, namespace)));
-    }
-    for (const resource of currentResources) {
-      if (targetKeys.has(releaseResourceKey(resource, namespace))) continue;
-      const existing = await readResource(api, resource);
-      if (!existing || releaseResourceHasKeepPolicy(existing)) continue;
-      await api.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, undefined, "Background");
-    }
-    if (options.wait !== undefined) {
-      await waitForResources(
-        api,
-        targetResources,
-        options.timeoutMs ?? 300_000,
-        options.waitForJobs === true,
-        resolveHelmWaitStrategy(options.wait),
-        kubeConfig,
-        getHelmKubeRequestRateLimiter(options),
-        options.signal,
-      );
-    }
-    if (!options.disableHooks) {
-      runningRecord = await executeReleaseHookEvent(api, "post-rollback", runningRecord, { ...options, namespace, serverSideApply }, storage);
-    }
-
-    for (const deployed of releases.filter((releaseRecord) => releaseRecord.status === "deployed")) {
-      await storage.update(recordFromRelease(deployed, "superseded"), { ...options, namespace });
-    }
-    const deployedRecord: HelmReleaseStorageRecord = {
-      ...runningRecord,
-      status: "deployed",
-      description,
-    };
-    await storage.update(deployedRecord, { ...options, namespace });
-    return { release: toStoredRelease(deployedRecord), output: "Rollback was a success! Happy Helming!\n" };
-  } catch (error) {
-    if (options.cleanupOnFail) {
-      for (const resource of createdResources) {
-        try {
-          await api.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, undefined, "Background");
-        } catch {
-          // Keep the rollback error as the primary failure.
-        }
-      }
-    }
-    const failedRecord: HelmReleaseStorageRecord = {
-      ...runningRecord,
-      status: "failed",
-      description: `Rollback "${releaseName}" failed: ${errorMessage(error)}`,
-    };
-    try {
-      await storage.update(failedRecord, { ...withoutReleaseSignal(options), namespace });
-    } catch {
-      // Preserve the rollback error when release status cannot be updated.
-    }
-    throw error;
+  if (dryRun !== "none") {
+    log.debug("dry run", ["name", name]);
+    return release;
   }
+  const originals = await buildObjects(session, current, "current");
+  const targets = await buildObjects(session, release, "new");
+  markOwnership(targets, release);
+  log.debug("creating rolled back release", ["name", name]);
+  await records.create(release, historyMax);
+  log.debug("performing rollback", ["name", name]);
+  await changeObjects(session, current, release, { originals, targets }, updateSettings, options);
+
+  // The work is done, so the result counts even if the caller cancels now.
+  const { records: finalRecords } = session.withoutSignal();
+  for (const deployed of await finalRecords.getDeployed(name)) {
+    log.debug("superseding previous deployment", ["version", deployed.revision]);
+    await finalRecords.record({ ...deployed, status: "superseded" });
+  }
+  release.status = "deployed";
+  log.debug("updating status for rolled back release", ["name", name]);
+  await finalRecords.update(release);
+  return release;
 }
 
-async function applyRollbackResource(
-  api: KubernetesObjectApi,
-  resource: Record<string, unknown>,
+const buildObjects = ({ namespace, objects }: ReleaseSession, { manifest = "" }: HelmStoredRelease, revision: string): Promise<KubernetesResource[]> =>
+  withErrorPrefix(`unable to build kubernetes objects from ${revision} release manifest`, () => objects.build(manifest, namespace));
+
+/** Changes the objects in the cluster. A failure is recorded, because a pending release would block all later changes. */
+async function changeObjects(
+  session: ReleaseSession,
+  current: HelmStoredRelease,
+  release: ActiveRelease,
+  { originals, targets }: { readonly originals: readonly KubernetesResource[]; readonly targets: readonly KubernetesResource[] },
+  updateSettings: UpdateSettings,
   options: RollbackReleaseOptions,
-  serverSideApply: boolean,
-  existing?: Record<string, unknown>,
-  previous?: Record<string, unknown>,
 ): Promise<void> {
-  if (options.forceReplace && existing) {
-    const metadata = isRecord(resource.metadata) ? resource.metadata : {};
-    const currentMetadata = isRecord(existing.metadata) ? existing.metadata : {};
-    const resourceVersion = typeof currentMetadata.resourceVersion === "string" ? currentMetadata.resourceVersion : undefined;
-    await api.replace({
-      ...resource,
-      metadata: { ...metadata, ...(resourceVersion === undefined ? {} : { resourceVersion }) },
-    } as Parameters<KubernetesObjectApi["replace"]>[0], undefined, undefined, "helm");
-    return;
+  const { log, objects } = session;
+  const { name } = release;
+  const settings = getHookSettings(options, updateSettings.isServerSide);
+  const { records: finalRecords } = session.withoutSignal();
+  const recordFailure = async (error: unknown, subject: "Release" | "Rollback"): Promise<ReturnType<typeof getFailure>> => {
+    const failure = getFailure(session, error);
+    release.status = "failed";
+    release.description = `${subject} ${quoteGoString(name)} failed: ${failure.problem}`;
+    await finalRecords.record(release);
+    return failure;
+  };
+  const runRollbackHooks = async (event: "pre-rollback" | "post-rollback"): Promise<void> => {
+    if (options.disableHooks) return;
+    try {
+      await runHooks(session, release, event, settings);
+    } catch (error) {
+      throw (await recordFailure(error, "Rollback")).cause;
+    }
+  };
+
+  if (options.disableHooks) log.debug("rollback hooks disabled", ["name", name]);
+  await runRollbackHooks("pre-rollback");
+  const { created, error } = await updateResources(objects, originals, targets, updateSettings, log);
+  if (error !== undefined) {
+    log.warn(`Rollback ${quoteGoString(name)} failed: ${getFailure(session, error).problem}`);
+    await finalRecords.record({ ...current, status: "superseded" });
+    const { cause } = await recordFailure(error, "Rollback");
+    if (options.cleanupOnFail) await deleteCreated(session, created);
+    throw cause;
   }
-  const installOptions: InstallChartOptions = { ...options, serverSideApply };
-  await applyResource(api, resource, installOptions, false, existing, previous);
+  try {
+    await createWaiter(settings.waitStrategy, objects, log)
+      .waitUntilReady(targets, settings.timeoutMs, { includesJobs: options.waitForJobs === true });
+  } catch (failure) {
+    const { cause, problem } = await recordFailure(failure, "Release");
+    throw new Error(`release ${name} failed: ${problem}`, { cause });
+  }
+  await runRollbackHooks("post-rollback");
 }
 
-function recordFromRelease(release: HelmStoredRelease, status: string): HelmReleaseStorageRecord {
-  return {
-    name: release.name,
-    namespace: release.namespace,
-    revision: release.revision,
-    status,
-    ...(release.firstDeployed === undefined ? {} : { firstDeployed: release.firstDeployed }),
-    ...(release.lastDeployed === undefined ? {} : { lastDeployed: release.lastDeployed }),
-    ...(release.deleted === undefined ? {} : { deleted: release.deleted }),
-    ...(release.description === undefined ? {} : { description: release.description }),
-    ...(release.rollbackRevision === undefined ? {} : { rollbackRevision: release.rollbackRevision }),
-    ...(release.chart === undefined ? {} : { chart: release.chart }),
-    ...(release.config === undefined ? {} : { config: release.config }),
-    ...(release.manifest === undefined ? {} : { manifest: release.manifest }),
-    ...(release.notes === undefined ? {} : { notes: release.notes }),
-    ...(release.hooks === undefined ? {} : { hooks: release.hooks }),
-    ...(release.applyMethod === undefined ? {} : { applyMethod: release.applyMethod }),
-    labels: userLabels(release.labels),
-  };
-}
-
-function toStoredRelease(record: HelmReleaseStorageRecord): HelmStoredRelease {
-  const chart = record.chart as HelmStoredReleaseChart | undefined;
-  const metadata = chart?.metadata ?? {};
-  return {
-    name: record.name,
-    namespace: record.namespace,
-    revision: record.revision,
-    status: record.status,
-    ...(record.firstDeployed === undefined ? {} : { firstDeployed: record.firstDeployed }),
-    ...(record.lastDeployed === undefined ? {} : { lastDeployed: record.lastDeployed }),
-    ...(record.deleted === undefined ? {} : { deleted: record.deleted }),
-    ...(typeof metadata.name === "string" ? { chartName: metadata.name } : {}),
-    ...(typeof metadata.version === "string" ? { chartVersion: metadata.version } : {}),
-    ...(typeof metadata.appVersion === "string" ? { appVersion: metadata.appVersion } : {}),
-    description: record.description ?? "",
-    ...(record.rollbackRevision === undefined ? {} : { rollbackRevision: record.rollbackRevision }),
-    ...(chart === undefined ? {} : { chart }),
-    ...(record.config === undefined ? {} : { config: record.config }),
-    ...(record.manifest === undefined ? {} : { manifest: record.manifest }),
-    ...(record.notes === undefined ? {} : { notes: record.notes }),
-    ...(record.hooks === undefined ? {} : { hooks: record.hooks.filter(isHook) }),
-    ...(record.applyMethod === undefined ? {} : { applyMethod: record.applyMethod }),
-    labels: record.labels,
-  };
-}
-
-function userLabels(labels: Readonly<Record<string, string>>): Record<string, string> {
-  return Object.fromEntries(Object.entries(labels).filter(([name]) => !systemLabels.has(name)));
-}
-
-function isHook(value: unknown): value is HelmStoredReleaseHook {
-  return typeof value === "object" && value !== null && !Array.isArray(value) &&
-    typeof (value as Record<string, unknown>).path === "string" && typeof (value as Record<string, unknown>).manifest === "string";
-}
-
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+async function deleteCreated(session: ReleaseSession, created: readonly KubernetesResource[]): Promise<void> {
+  const { log } = session;
+  log.debug("cleanup on fail set, cleaning up resources", ["count", created.length]);
+  const problems = created.length === 0 ? [] : await deleteResources(session.withoutSignal().objects, created, "Background", log);
+  if (problems.length > 0) {
+    throw new Error(`an error occurred while cleaning up resources. original rollback error: unable to cleanup resources: ${problems.map(errorMessage).join(", ")}`);
+  }
+  log.debug("resource cleanup complete");
 }

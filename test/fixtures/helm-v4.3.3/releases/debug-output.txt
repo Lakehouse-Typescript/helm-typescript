@@ -1,0 +1,475 @@
+$ helm install rel web --debug
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+  USER-SUPPLIED VALUES:
+  {}
+  
+  COMPUTED VALUES:
+  a: "1"
+  
+  HOOKS:
+  ---
+  # Source: web/templates/first.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: first
+    annotations:
+      helm.sh/hook: pre-install
+      helm.sh/hook-weight: "-9"
+  data: {a: b}
+  
+  ---
+  # Source: web/templates/pod.yaml
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: pod
+    annotations:
+      helm.sh/hook: post-install
+      helm.sh/hook-delete-policy: hook-succeeded
+      helm.sh/hook-output-log-policy: hook-succeeded,hook-failed
+  spec: {restartPolicy: Never, containers: [{name: main, image: img}]}
+  
+  ---
+  # Source: web/templates/after.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: after
+    annotations:
+      helm.sh/hook: post-install,post-upgrade
+      helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  ---
+  # Source: web/templates/back.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: back
+    annotations:
+      helm.sh/hook: pre-rollback
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  ---
+  # Source: web/templates/bye.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: bye
+    annotations:
+      helm.sh/hook: pre-delete
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  ---
+  # Source: web/templates/early.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: early
+    annotations:
+      helm.sh/hook: pre-install
+      helm.sh/hook-weight: "-5"
+      helm.sh/hook-delete-policy: hook-succeeded
+      helm.sh/hook-output-log-policy: hook-succeeded
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  ---
+  # Source: web/templates/gone.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: gone
+    annotations:
+      helm.sh/hook: post-delete
+      helm.sh/hook-delete-policy: hook-succeeded
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  ---
+  # Source: web/templates/prepare.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: prepare
+    annotations:
+      helm.sh/hook: pre-install,pre-upgrade
+      helm.sh/hook-weight: "5"
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  MANIFEST:
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '1'}
+  
+  
+! level=DEBUG msg="Original chart version" version=""
+! level=DEBUG msg="Chart path" path=ROOT/web
+! level=DEBUG msg="getting release history" name=rel
+! level=DEBUG msg="number of dependencies in the chart" chart=web dependencies=0
+! level=DEBUG msg="creating release" key=sh.helm.release.v1.rel.v1
+! level=DEBUG msg="starting delete resource" namespace=default name=first kind=ConfigMap
+! level=DEBUG msg="ignoring delete failure" namespace=default name=first kind=ConfigMap error="configmaps \"first\" not found"
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v1
+! level=DEBUG msg="creating resource(s)" resources=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="Created resource via patch" namespace=default name=first gvk="/v1, Kind=ConfigMap"
+! level=DEBUG msg="waiting for resources" count=1 timeout=5m0s
+! level=DEBUG msg="all resources achieved desired status" desiredStatus=Current resourceCount=1
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v1
+! level=DEBUG msg="creating resource(s)" resources=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="Created resource via patch" namespace=default name=early gvk="batch/v1, Kind=Job"
+! level=DEBUG msg="waiting for resources" count=1 timeout=5m0s
+! level=DEBUG msg="all resources achieved desired status" desiredStatus=Current resourceCount=1
+! level=DEBUG msg="starting delete resource" namespace=default name=prepare kind=Job
+! level=DEBUG msg="ignoring delete failure" namespace=default name=prepare kind=Job error="jobs.batch \"prepare\" not found"
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v1
+! level=DEBUG msg="creating resource(s)" resources=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="Created resource via patch" namespace=default name=prepare gvk="batch/v1, Kind=Job"
+! level=DEBUG msg="waiting for resources" count=1 timeout=5m0s
+! level=DEBUG msg="all resources achieved desired status" desiredStatus=Current resourceCount=1
+! level=DEBUG msg="starting delete resource" namespace=default name=early kind=Job
+! level=DEBUG msg="creating resource(s)" resources=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="Created resource via patch" namespace=default name=one gvk="/v1, Kind=ConfigMap"
+! level=DEBUG msg="starting delete resource" namespace=default name=after kind=Job
+! level=DEBUG msg="ignoring delete failure" namespace=default name=after kind=Job error="jobs.batch \"after\" not found"
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v1
+! level=DEBUG msg="creating resource(s)" resources=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="Created resource via patch" namespace=default name=after gvk="batch/v1, Kind=Job"
+! level=DEBUG msg="waiting for resources" count=1 timeout=5m0s
+! level=DEBUG msg="all resources achieved desired status" desiredStatus=Current resourceCount=1
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v1
+! level=DEBUG msg="creating resource(s)" resources=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="Created resource via patch" namespace=default name=pod gvk="/v1, Kind=Pod"
+! level=DEBUG msg="waiting for resources" count=1 timeout=5m0s
+! level=DEBUG msg="all resources achieved desired status" desiredStatus=Current resourceCount=1
+! log of pod/main
+! level=DEBUG msg="starting delete resource" namespace=default name=pod kind=Pod
+! level=DEBUG msg="starting delete resource" namespace=default name=after kind=Job
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v1
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first","pod","after","back","bye","early","gone","prepare"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> DELETE /api/v1/namespaces/default/configmaps/first application/json {"propagationPolicy":"Background"} -> 404
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Running","pod","after","back","bye","early","gone","prepare"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /api/v1/namespaces/default/configmaps/first?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"b"},"kind":"ConfigMap","metadata":{"annotations":{"helm.sh/hook":"pre-install","helm.sh/hook-weight":"-9"},"name":"first","namespace":"default"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod","after","back","bye","early Running","gone","prepare"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/early?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"pre-install","helm.sh/hook-delete-policy":"hook-succeeded","helm.sh/hook-output-log-policy":"hook-succeeded","helm.sh/hook-weight":"-5"},"name":"early","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> DELETE /apis/batch/v1/namespaces/default/jobs/prepare application/json {"propagationPolicy":"Background"} -> 404
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod","after","back","bye","early Succeeded","gone","prepare Running"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/prepare?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"pre-install,pre-upgrade","helm.sh/hook-weight":"5"},"name":"prepare","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> GET /api/v1/namespaces/default/pods?labelSelector=job-name=early -> 200
+> DELETE /apis/batch/v1/namespaces/default/jobs/early application/json {"propagationPolicy":"Background"} -> 200
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> DELETE /apis/batch/v1/namespaces/default/jobs/after application/json {"propagationPolicy":"Background"} -> 404
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod","after Running","back","bye","early Succeeded","gone","prepare Succeeded"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/after?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"post-install,post-upgrade","helm.sh/hook-delete-policy":"before-hook-creation,hook-succeeded"},"name":"after","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod Running","after Succeeded","back","bye","early Succeeded","gone","prepare Succeeded"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /api/v1/namespaces/default/pods/pod?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{"helm.sh/hook":"post-install","helm.sh/hook-delete-policy":"hook-succeeded","helm.sh/hook-output-log-policy":"hook-succeeded,hook-failed"},"name":"pod","namespace":"default"},"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}} -> 201
+> GET /api/v1/namespaces/default/pods/pod/log?container=main -> 200
+> GET /api/v1/namespaces/default/pods?fieldSelector=metadata.name=pod -> 200
+> DELETE /api/v1/namespaces/default/pods/pod application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /apis/batch/v1/namespaces/default/jobs/after application/json {"propagationPolicy":"Background"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod Succeeded","after Succeeded","back","bye","early Succeeded","gone","prepare Succeeded"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm upgrade rel web --debug --set a=2
+exit 0
+  Release "rel" has been upgraded. Happy Helming!
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 2
+  DESCRIPTION: Upgrade complete
+  TEST SUITE: None
+  USER-SUPPLIED VALUES:
+  a: 2
+  
+  COMPUTED VALUES:
+  a: 2
+  
+  HOOKS:
+  ---
+  # Source: web/templates/first.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: first
+    annotations:
+      helm.sh/hook: pre-install
+      helm.sh/hook-weight: "-9"
+  data: {a: b}
+  
+  ---
+  # Source: web/templates/pod.yaml
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: pod
+    annotations:
+      helm.sh/hook: post-install
+      helm.sh/hook-delete-policy: hook-succeeded
+      helm.sh/hook-output-log-policy: hook-succeeded,hook-failed
+  spec: {restartPolicy: Never, containers: [{name: main, image: img}]}
+  
+  ---
+  # Source: web/templates/after.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: after
+    annotations:
+      helm.sh/hook: post-install,post-upgrade
+      helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  ---
+  # Source: web/templates/back.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: back
+    annotations:
+      helm.sh/hook: pre-rollback
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  ---
+  # Source: web/templates/bye.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: bye
+    annotations:
+      helm.sh/hook: pre-delete
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  ---
+  # Source: web/templates/early.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: early
+    annotations:
+      helm.sh/hook: pre-install
+      helm.sh/hook-weight: "-5"
+      helm.sh/hook-delete-policy: hook-succeeded
+      helm.sh/hook-output-log-policy: hook-succeeded
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  ---
+  # Source: web/templates/gone.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: gone
+    annotations:
+      helm.sh/hook: post-delete
+      helm.sh/hook-delete-policy: hook-succeeded
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  ---
+  # Source: web/templates/prepare.yaml
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: prepare
+    annotations:
+      helm.sh/hook: pre-install,pre-upgrade
+      helm.sh/hook-weight: "5"
+  spec: {template: {spec: {restartPolicy: Never, containers: [{name: main, image: img}]}}}
+  
+  MANIFEST:
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '2'}
+  
+  
+! level=DEBUG msg="preparing upgrade" name=rel
+! level=DEBUG msg="getting last revision" name=rel
+! level=DEBUG msg="getting release history" name=rel
+! level=DEBUG msg="number of dependencies in the chart" chart=web dependencies=0
+! level=DEBUG msg="determined release apply method" server_side_apply=true previous_release_apply_method=ssa
+! level=DEBUG msg="performing update" name=rel
+! level=DEBUG msg="creating upgraded release" name=rel
+! level=DEBUG msg="creating release" key=sh.helm.release.v1.rel.v2
+! level=DEBUG msg="getting release history" name=rel
+! level=DEBUG msg="starting delete resource" namespace=default name=prepare kind=Job
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v2
+! level=DEBUG msg="creating resource(s)" resources=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="Created resource via patch" namespace=default name=prepare gvk="batch/v1, Kind=Job"
+! level=DEBUG msg="waiting for resources" count=1 timeout=5m0s
+! level=DEBUG msg="all resources achieved desired status" desiredStatus=Current resourceCount=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="using server-side apply for resource update" forceConflicts=false dryRun=false fieldValidationDirective=Strict upgradeClientSideFieldManager=false
+! level=DEBUG msg="checking resources for changes" resources=1
+! level=DEBUG msg="Patched resource" namespace=default name=one gvk="/v1, Kind=ConfigMap"
+! level=DEBUG msg="starting delete resource" namespace=default name=after kind=Job
+! level=DEBUG msg="ignoring delete failure" namespace=default name=after kind=Job error="jobs.batch \"after\" not found"
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v2
+! level=DEBUG msg="creating resource(s)" resources=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="Created resource via patch" namespace=default name=after gvk="batch/v1, Kind=Job"
+! level=DEBUG msg="waiting for resources" count=1 timeout=5m0s
+! level=DEBUG msg="all resources achieved desired status" desiredStatus=Current resourceCount=1
+! level=DEBUG msg="starting delete resource" namespace=default name=after kind=Job
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v1
+! level=DEBUG msg="updating status for upgraded release" name=rel
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v2
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-upgrade","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"config":{"a":2},"hooks":["first","pod","after","back","bye","early","gone","prepare"],"info":{"description":"Preparing upgrade","status":"pending-upgrade"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 201
+> DELETE /apis/batch/v1/namespaces/default/jobs/prepare application/json {"propagationPolicy":"Background"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-upgrade","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"config":{"a":2},"hooks":["first","pod","after","back","bye","early","gone","prepare Running"],"info":{"description":"Preparing upgrade","status":"pending-upgrade"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/prepare?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"pre-install,pre-upgrade","helm.sh/hook-weight":"5"},"name":"prepare","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"2"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 200
+> DELETE /apis/batch/v1/namespaces/default/jobs/after application/json {"propagationPolicy":"Background"} -> 404
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-upgrade","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"config":{"a":2},"hooks":["first","pod","after Running","back","bye","early","gone","prepare Succeeded"],"info":{"description":"Preparing upgrade","status":"pending-upgrade"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/after?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"post-install,post-upgrade","helm.sh/hook-delete-policy":"before-hook-creation,hook-succeeded"},"name":"after","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> DELETE /apis/batch/v1/namespaces/default/jobs/after application/json {"propagationPolicy":"Background"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"superseded","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod Succeeded","after Succeeded","back","bye","early Succeeded","gone","prepare Succeeded"],"info":{"description":"Install complete","status":"superseded"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"config":{"a":2},"hooks":["first","pod","after Succeeded","back","bye","early","gone","prepare Succeeded"],"info":{"description":"Upgrade complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 200
+
+$ helm list --debug
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS  	CHART    	APP VERSION
+  rel 	default  	2       	TIME	deployed	web-1.2.3	9          
+
+$ helm status rel --debug
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 2
+  DESCRIPTION: Upgrade complete
+  RESOURCES:
+  ==> v1/ConfigMap
+  NAME   DATA   AGE
+  one   1   5s
+  
+  
+  TEST SUITE: None
+! level=DEBUG msg="getting last revision" name=rel
+! level=DEBUG msg="getting release history" name=rel
+! level=DEBUG msg="get relation pod of object" namespace=default name=one kind=ConfigMap
+> GET /api/v1/namespaces/default/configmaps/one?includeObject=Object -> 200
+
+$ helm rollback rel --debug
+exit 0
+  Rollback was a success! Happy Helming!
+! level=DEBUG msg="preparing rollback" name=rel
+! level=DEBUG msg="getting last revision" name=rel
+! level=DEBUG msg="getting release history" name=rel
+! level=DEBUG msg="getting release history" name=rel
+! level=DEBUG msg="rolling back" name=rel currentVersion=2 targetVersion=1
+! level=DEBUG msg="getting release" key=sh.helm.release.v1.rel.v1
+! level=DEBUG msg="creating rolled back release" name=rel
+! level=DEBUG msg="creating release" key=sh.helm.release.v1.rel.v3
+! level=DEBUG msg="getting release history" name=rel
+! level=DEBUG msg="performing rollback" name=rel
+! level=DEBUG msg="starting delete resource" namespace=default name=back kind=Job
+! level=DEBUG msg="ignoring delete failure" namespace=default name=back kind=Job error="jobs.batch \"back\" not found"
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v3
+! level=DEBUG msg="creating resource(s)" resources=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="Created resource via patch" namespace=default name=back gvk="batch/v1, Kind=Job"
+! level=DEBUG msg="waiting for resources" count=1 timeout=5m0s
+! level=DEBUG msg="all resources achieved desired status" desiredStatus=Current resourceCount=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="using server-side apply for resource update" forceConflicts=false dryRun=false fieldValidationDirective=Strict upgradeClientSideFieldManager=true
+! level=DEBUG msg="checking resources for changes" resources=1
+! level=DEBUG msg="Patched resource" namespace=default name=one gvk="/v1, Kind=ConfigMap"
+! level=DEBUG msg="getting deployed releases" name=rel
+! level=DEBUG msg="superseding previous deployment" version=2
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v2
+! level=DEBUG msg="updating status for rolled back release" name=rel
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v3
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-rollback","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod Succeeded","after Succeeded","back","bye","early Succeeded","gone","prepare Succeeded"],"info":{"description":"Rollback to 1","rollback_revision":1,"status":"pending-rollback"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 201
+> DELETE /apis/batch/v1/namespaces/default/jobs/back application/json {"propagationPolicy":"Background"} -> 404
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-rollback","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod Succeeded","after Succeeded","back Running","bye","early Succeeded","gone","prepare Succeeded"],"info":{"description":"Rollback to 1","rollback_revision":1,"status":"pending-rollback"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/back?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"pre-rollback"},"name":"back","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"superseded","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"config":{"a":2},"hooks":["first","pod","after Succeeded","back","bye","early","gone","prepare Succeeded"],"info":{"description":"Upgrade complete","status":"superseded"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod Succeeded","after Succeeded","back Succeeded","bye","early Succeeded","gone","prepare Succeeded"],"info":{"description":"Rollback to 1","rollback_revision":1,"status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 200
+
+$ helm get values rel --debug
+exit 0
+  USER-SUPPLIED VALUES:
+  null
+! level=DEBUG msg="getting last revision" name=rel
+! level=DEBUG msg="getting release history" name=rel
+
+$ helm history rel --debug
+exit 0
+  REVISION	UPDATED	STATUS    	CHART    	APP VERSION	DESCRIPTION     
+  1       	TIME	superseded	web-1.2.3	9          	Install complete
+  2       	TIME	superseded	web-1.2.3	9          	Upgrade complete
+  3       	TIME	deployed  	web-1.2.3	9          	Rollback to 1   
+! level=DEBUG msg="getting history for release" release=rel
+! level=DEBUG msg="getting release history" name=rel
+
+$ helm uninstall rel --debug
+exit 0
+  release "rel" uninstalled
+! level=DEBUG msg="getting release history" name=rel
+! level=DEBUG msg="uninstall: deleting release" name=rel
+! level=DEBUG msg="starting delete resource" namespace=default name=bye kind=Job
+! level=DEBUG msg="ignoring delete failure" namespace=default name=bye kind=Job error="jobs.batch \"bye\" not found"
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v3
+! level=DEBUG msg="creating resource(s)" resources=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="Created resource via patch" namespace=default name=bye gvk="batch/v1, Kind=Job"
+! level=DEBUG msg="waiting for resources" count=1 timeout=5m0s
+! level=DEBUG msg="all resources achieved desired status" desiredStatus=Current resourceCount=1
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v3
+! level=DEBUG msg="deleting resource owned by this release" kind=ConfigMap name=one namespace=default release=rel
+! level=DEBUG msg="starting delete resource" namespace=default name=one kind=ConfigMap
+! level=DEBUG msg="updating release" key=sh.helm.release.v1.rel.v3
+! level=DEBUG msg="creating resource(s)" resources=1
+! level=DEBUG msg="using server-side apply for resource creation" forceConflicts=false dryRun=false fieldValidationDirective=Strict
+! level=DEBUG msg="Created resource via patch" namespace=default name=gone gvk="batch/v1, Kind=Job"
+! level=DEBUG msg="waiting for resources" count=1 timeout=5m0s
+! level=DEBUG msg="all resources achieved desired status" desiredStatus=Current resourceCount=1
+! level=DEBUG msg="starting delete resource" namespace=default name=gone kind=Job
+! level=DEBUG msg="purge requested" release=rel
+! level=DEBUG msg="deleting release" key=sh.helm.release.v1.rel.v1
+! level=DEBUG msg="deleting release" key=sh.helm.release.v1.rel.v2
+! level=DEBUG msg="deleting release" key=sh.helm.release.v1.rel.v3
+> DELETE /apis/batch/v1/namespaces/default/jobs/bye application/json {"propagationPolicy":"Background"} -> 404
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod Succeeded","after Succeeded","back Succeeded","bye Running","early Succeeded","gone","prepare Succeeded"],"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","rollback_revision":1,"status":"uninstalling"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/bye?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"pre-delete"},"name":"bye","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod Succeeded","after Succeeded","back Succeeded","bye Succeeded","early Succeeded","gone","prepare Succeeded"],"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","rollback_revision":1,"status":"uninstalling"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> DELETE /api/v1/namespaces/default/configmaps/one application/json {"propagationPolicy":"Background"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/after.yaml","templates/back.yaml","templates/bye.yaml","templates/cm.yaml","templates/early.yaml","templates/first.yaml","templates/gone.yaml","templates/pod.yaml","templates/prepare.yaml"],"values":{"a":"1"}},"hooks":["first Succeeded","pod Succeeded","after Succeeded","back Succeeded","bye Succeeded","early Succeeded","gone Running","prepare Succeeded"],"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","rollback_revision":1,"status":"uninstalling"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/gone?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"post-delete","helm.sh/hook-delete-policy":"hook-succeeded"},"name":"gone","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> DELETE /apis/batch/v1/namespaces/default/jobs/gone application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 -> 200
+
+objects
+{"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"pre-delete"},"generation":1,"managers":["helm Apply"],"name":"bye","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}}
+{"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"pre-install,pre-upgrade","helm.sh/hook-weight":"5"},"generation":1,"managers":["helm Apply"],"name":"prepare","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}}
+{"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"pre-rollback"},"generation":1,"managers":["helm Apply"],"name":"back","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}}
+{"apiVersion":"v1","data":{"a":"b"},"kind":"ConfigMap","metadata":{"annotations":{"helm.sh/hook":"pre-install","helm.sh/hook-weight":"-9"},"generation":1,"managers":["helm Apply"],"name":"first","namespace":"default"}}

@@ -1,0 +1,78 @@
+$ helm install rel web --skip-crds
+exit 1
+! Error: INSTALLATION FAILED: unable to build kubernetes objects from release manifest: resource mapping not found for name: "t" namespace: "" from "": no matches for kind "Thing" in version "example.com/v1"
+! ensure CRDs are installed first
+
+$ helm install rel web --dry-run=server
+exit 1
+! level=WARN msg="This chart or one of its subcharts contains CRDs. Rendering may fail or contain inaccuracies."
+! Error: INSTALLATION FAILED: unable to build kubernetes objects from release manifest: resource mapping not found for name: "t" namespace: "" from "": no matches for kind "Thing" in version "example.com/v1"
+! ensure CRDs are installed first
+
+$ helm install rel web --dry-run=client
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: pending-install
+  REVISION: 1
+  DESCRIPTION: Dry run complete
+  TEST SUITE: None
+  HOOKS:
+  MANIFEST:
+  ---
+  # Source: web/templates/thing.yaml
+  apiVersion: example.com/v1
+  kind: Thing
+  metadata: {name: t}
+  spec: {list: [{a: 1}], known: false}
+  
+  
+
+$ helm template web --include-crds
+exit 0
+  ---
+  # Source: web/crds/others.yaml
+  apiVersion: apiextensions.k8s.io/v1
+  kind: CustomResourceDefinition
+  metadata: {name: others.example.com}
+  spec:
+    group: example.com
+    scope: Namespaced
+    names: {plural: others, singular: other, kind: Other, listKind: OtherList}
+    versions: [{name: v1, served: true, storage: true, schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}}]
+  ---
+  apiVersion: apiextensions.k8s.io/v1
+  kind: CustomResourceDefinition
+  metadata: {name: more.example.com}
+  spec:
+    group: example.com
+    scope: Namespaced
+    names: {plural: more, singular: more, kind: More, listKind: MoreList}
+    versions: [{name: v1, served: true, storage: true, schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}}]
+  
+  ---
+  # Source: web/crds/thing.yaml
+  apiVersion: apiextensions.k8s.io/v1
+  kind: CustomResourceDefinition
+  metadata: {name: things.example.com}
+  spec:
+    group: example.com
+    scope: Namespaced
+    names: {plural: things, singular: thing, kind: Thing, listKind: ThingList}
+    versions: [{name: v1, served: true, storage: true, schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}}]
+  
+  ---
+  # Source: web/templates/thing.yaml
+  apiVersion: example.com/v1
+  kind: Thing
+  metadata: {name: t}
+  spec: {list: [{a: 1}], known: false}
+
+$ helm template rel web --dry-run=server
+exit 1
+! level=WARN msg="This chart or one of its subcharts contains CRDs. Rendering may fail or contain inaccuracies."
+! Error: unable to build kubernetes objects from release manifest: resource mapping not found for name: "t" namespace: "" from "": no matches for kind "Thing" in version "example.com/v1"
+! ensure CRDs are installed first
+
+objects

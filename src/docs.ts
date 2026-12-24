@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { generateCompletionScript } from "./completion.js";
+import { generateCompletionScript } from "./completion-script.js";
 
 export type HelmDocumentationFormat = "markdown" | "man" | "bash";
 
@@ -14,45 +14,6 @@ export interface HelmDocumentationOptions {
   readonly format: HelmDocumentationFormat;
   readonly generateHeaders?: boolean;
   readonly commands: readonly HelmDocumentationCommand[];
-}
-
-export interface ParsedHelmDocumentationArguments {
-  readonly directory: string;
-  readonly format: HelmDocumentationFormat;
-  readonly generateHeaders: boolean;
-}
-
-export function parseHelmDocumentationArguments(args: readonly string[]): ParsedHelmDocumentationArguments {
-  let directory = "./";
-  let rawFormat = "markdown";
-  let generateHeaders = false;
-
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index] ?? "";
-    const equalsIndex = argument.startsWith("--") ? argument.indexOf("=") : -1;
-    const flag = equalsIndex < 0 ? argument : argument.slice(0, equalsIndex);
-    const inlineValue = equalsIndex < 0 ? undefined : argument.slice(equalsIndex + 1);
-    const takeValue = (): string => {
-      if (inlineValue !== undefined) return inlineValue;
-      index += 1;
-      const value = args[index];
-      if (value === undefined || value.startsWith("--")) throw new Error(`flag needs an argument: ${flag}`);
-      return value;
-    };
-
-    if (flag === "--dir") directory = takeValue();
-    else if (flag === "--type") rawFormat = takeValue();
-    else if (flag === "--generate-headers") {
-      generateHeaders = inlineValue === undefined ? true : parseBoolean(inlineValue, flag);
-    } else if (argument.startsWith("-")) throw new Error(`unknown docs option ${JSON.stringify(argument)}`);
-    else throw new Error("docs accepts no arguments");
-  }
-
-  if (["markdown", "mdown", "md"].includes(rawFormat)) {
-    return { directory, format: "markdown", generateHeaders };
-  }
-  if (rawFormat === "man" || rawFormat === "bash") return { directory, format: rawFormat, generateHeaders };
-  throw new Error(`unknown doc type ${JSON.stringify(rawFormat)}. Try 'markdown' or 'man'`);
 }
 
 export async function writeHelmDocumentation(options: HelmDocumentationOptions): Promise<void> {
@@ -189,10 +150,4 @@ function roffText(value: string): string {
 
 function currentManDate(): string {
   return new Date().toLocaleDateString("en-US", { month: "short", year: "numeric" });
-}
-
-function parseBoolean(value: string, flag: string): boolean {
-  if (["true", "1", "t"].includes(value.toLowerCase())) return true;
-  if (["false", "0", "f"].includes(value.toLowerCase())) return false;
-  throw new Error(`invalid argument ${JSON.stringify(value)} for ${JSON.stringify(flag)} flag`);
 }

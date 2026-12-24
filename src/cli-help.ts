@@ -1,5 +1,9 @@
-import { colorModeDefault, getCommandHelpSnapshot } from "./command-help-snapshots.js";
-import { getHelmEnvironment } from "./environment.js";
+import { describeSubcommands } from "./cli-commands.js";
+import type { PluginCommand } from "./cli-plugins.js";
+import { readCommandHelp } from "./command-help-snapshots.js";
+import { getDefaultColorMode, getHelmEnvironment } from "./environment.js";
+
+const minimumNameWidth = 11;
 
 function rootHelpLongDescription(): string {
   return String.raw`The Kubernetes package manager
@@ -59,49 +63,29 @@ By default, the default directories depend on the Operating System. The defaults
 `;
 }
 
-export function helpText(): string {
+/** The help text of Helm itself, which also lists the commands of plugins. */
+export function rootHelpText(plugins: readonly PluginCommand[] = []): string {
+  return `${rootHelpLongDescription()}\n${rootUsageText(plugins, { listsHelpFlag: true })}`;
+}
+
+/** Helm lists its help flag only when it prints its own help text, and not below an error. */
+export function rootUsageText(plugins: readonly PluginCommand[], { listsHelpFlag }: { readonly listsHelpFlag: boolean }): string {
   const environment = getHelmEnvironment();
-  const colorMode = colorModeDefault();
-  return `${rootHelpLongDescription()}
-Usage:
+  const colorMode = getDefaultColorMode();
+  const listedCommands = describeSubcommands("", plugins);
+  const nameWidth = Math.max(minimumNameWidth, ...listedCommands.map(({ name }) => name.length));
+  return `Usage:
   helm [command]
 
 Available Commands:
-  completion  generate autocompletion scripts for the specified shell
-  create      create a new chart with the given name
-  dependency  manage a chart's dependencies
-  env         helm client environment information
-  get         download extended information of a named release
-  help        Help about any command
-  history     fetch release history
-  install     install a chart
-  lint        examine a chart for possible issues
-  list        list releases
-  package     package a chart directory into a chart archive
-  plugin      install, list, or uninstall Helm plugins
-  pull        download a chart from a repository and (optionally) unpack it in local directory
-  push        push a chart to remote
-  registry    login to or logout from a registry
-  repo        add, list, remove, update, and index chart repositories
-  rollback    roll back a release to a previous revision
-  search      search for a keyword in charts
-  show        show information of a chart
-  status      display the status of the named release
-  template    locally render templates
-  test        run tests for a release
-  uninstall   uninstall a release
-  upgrade     upgrade a release
-  verify      verify that a chart at the given path has been signed and is valid
-  version     print the helm version information
-
+${listedCommands.map(({ name, summary }) => `  ${name.padEnd(nameWidth)} ${summary}\n`).join("")}
 Flags:
       --burst-limit int                 client-side default throttling limit (default ${environment.HELM_BURST_LIMIT})
       --color string                    use colored output (never, auto, always) (default ${JSON.stringify(colorMode)})
       --colour string                   use colored output (never, auto, always) (default ${JSON.stringify(colorMode)})
       --content-cache string            path to the directory containing cached content (e.g. charts) (default ${JSON.stringify(environment.HELM_CONTENT_CACHE)})
       --debug                           enable verbose output
-  -h, --help                            help for helm
-      --kube-apiserver string           the address and the port for the Kubernetes API server
+${listsHelpFlag ? "  -h, --help                            help for helm\n" : ""}      --kube-apiserver string           the address and the port for the Kubernetes API server
       --kube-as-group stringArray       group to impersonate for the operation, this flag can be repeated to specify multiple groups.
       --kube-as-user string             username to impersonate for the operation
       --kube-ca-file string             the certificate authority file for the Kubernetes API server connection
@@ -120,10 +104,10 @@ Use "helm [command] --help" for more information about a command.
 `;
 }
 
-export function commandHelpText(commandName: string, arguments_: readonly string[]): string {
-  for (let length = arguments_.length; length >= 0; length -= 1) {
-    const snapshot = getCommandHelpSnapshot(commandName, arguments_.slice(0, length));
-    if (snapshot !== undefined) return snapshot;
-  }
-  return helpText();
+export function pluginHelpText({ name, usage, summary, description }: PluginCommand): string {
+  const text = (description || summary).trimEnd();
+  const usageLine = usage.includes("[flags]") ? usage : `${usage} [flags]`;
+  const help = readCommandHelp("env");
+  const globalFlags = help.slice(help.indexOf("Global Flags:\n"));
+  return `${text}\n\nUsage:\n  helm ${usageLine}\n\nFlags:\n  -h, --help   help for ${name}\n\n${globalFlags}`;
 }

@@ -1,26 +1,29 @@
-import { isRecord } from "./record.js";
-import { satisfiesHelmVersion, validHelmConstraint } from "./helm-constraints.js";
 import { createHash } from "node:crypto";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { lstat, mkdir, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createSecureContext } from "node:tls";
-import semver from "semver";
-import { Scalar, stringify as stringifyYaml } from "yaml";
-import { isMissingChartMetadataError, loadChart, type ChartDependency, type HelmChart } from "./chart.js";
-import { parseHelmVersion } from "./helm-version.js";
-import { downloadOciChart, downloadOciProvenance, resolveOciChartVersion } from "./oci-registry.js";
-import { packageChart } from "./package.js";
-import { parseYamlDocument } from "./yaml.js";
-import { verifyChartBytes } from "./provenance.js";
-import { getHelmEnvironment } from "./environment.js";
-import { readCachedContent } from "./content-cache.js";
-import {
-  defaultRepositoryCachePath,
-  downloadRepositoryContent,
-  readChartRepositories,
-  type HelmRepositoryEntry,
-} from "./repositories.js";
+import { writeFileAtomically } from "./atomic-write.js";
+import { downloadChart, downloadChartFromRepository, findChartUrl, getIndexCachePath, type ChartDownloadOptions, type DownloadedChart } from "./chart-downloader.js";
+import { goChartDependency } from "./chart-metadata.js";
+import { loadChart, type ChartDependency, type ChartLockDependency, type HelmChart } from "./chart.js";
+import { errorMessage, isMissingFile, withErrorPrefix } from "./go-errors.js";
+import { encodeGoJson } from "./go-json.js";
+import { joinFilePath } from "./go-path.js";
+import { compareVersions, parseConstraint, parseVersion, satisfiesConstraint, tryParseVersion, type VersionConstraint } from "./go-semver.js";
+import { formatGoLocalTime } from "./go-timestamp.js";
+import { isSameGoUrl, parseGoUrl, resolveRepositoryUrl } from "./go-url.js";
+import { quoteGoString } from "./go-quote.js";
+import { formatHelmLog } from "./helm-log.js";
+import { createRegistryClient, type RegistryClient } from "./oci-registry.js";
+import { createChartArchive, getChartArchiveName, resolveSourceDateEpoch } from "./package.js";
+import { formatVerification, verifyChartBytes } from "./provenance.js";
+import { refreshRepositories } from "./repositories.js";
+import { createRepository, loadRepositoryFileIfExists, type HelmRepositoryEntry } from "./repository-file.js";
+import { getChartVersions, loadRepositoryIndex, type RepositoryIndex } from "./repository-index.js";
+import { checkTlsFiles } from "./tls-options.js";
+import { stringifyYaml } from "./yaml.js";
+
+const localPrefix = "file://";
+const registryPrefix = "oci://";
 
 export interface DependencyOperationOptions {
   readonly debug?: boolean;
@@ -32,6 +35,7 @@ export interface DependencyOperationOptions {
   readonly registryConfig?: string;
   readonly plainHttp?: boolean;
   readonly timeoutMs?: number;
+  /** Credentials for registries. Like Helm, they are only used with passCredentialsAll. */
   readonly username?: string;
   readonly password?: string;
   readonly certFile?: string;
@@ -43,655 +47,438 @@ export interface DependencyOperationOptions {
   readonly keyringPath?: string;
   readonly sourceDateEpoch?: Date;
   readonly onMessage?: (message: string) => void;
+  readonly onWarning?: (message: string) => void;
 }
 
-interface LockedDependency {
-  readonly name: string;
-  readonly repository: string;
-  readonly version: string;
-  readonly condition?: string;
-  readonly tags?: readonly string[];
-  readonly enabled?: boolean;
-  readonly "import-values"?: readonly unknown[];
-  readonly alias?: string;
+/** What is needed to find a dependency. The repository is its URL, not an alias. */
+type Dependency = Pick<ChartLockDependency, "name" | "version" | "repository">;
+
+/** A dependency of Chart.yaml with the URL of its repository in place of an alias. */
+type DeclaredDependency = ChartDependency & Dependency;
+
+interface OperationContext {
+  readonly options: DependencyOperationOptions;
+  readonly sourceDateEpoch: Date | undefined;
+  readonly chartPath: string;
+  readonly repositories: readonly HelmRepositoryEntry[];
+  readonly loadIndex: (repositoryName: string) => Promise<RepositoryIndex>;
+  readonly getRegistryClient: () => Promise<RegistryClient>;
 }
 
-interface ChartLock {
-  readonly dependencies: readonly LockedDependency[];
-  readonly digest: string;
-  readonly generated?: string;
+/** Downloads the newest matching version of each dependency and locks those versions. */
+export async function updateChartDependencies(chartPath = ".", options: DependencyOperationOptions = {}): Promise<void> {
+  const sourceDateEpoch = await checkOptions(options);
+  await updateDependencies(await loadUnpackedChart(chartPath), chartPath, options, sourceDateEpoch);
 }
 
-type ConfiguredRepository = HelmRepositoryEntry;
-
-interface RepositoryIndexEntry {
-  readonly version?: string;
-  readonly urls?: readonly string[];
-  readonly digest?: string;
-}
-
-interface ResolvedRepository extends ConfiguredRepository {}
-
-interface SelectedRepositoryChart {
-  readonly version: string;
-  readonly url: string;
-  readonly digest?: string;
-}
-
-export async function updateChartDependencies(
-  chartPath = ".",
-  options: DependencyOperationOptions = {},
-): Promise<void> {
-  await validateDependencyRegistryTlsOptions(options);
+/** Downloads the versions in the lock file, or updates the dependencies when there is none. */
+export async function buildChartDependencies(chartPath = ".", options: DependencyOperationOptions = {}): Promise<void> {
+  const sourceDateEpoch = await checkOptions(options);
   const chart = await loadUnpackedChart(chartPath);
-  const declaredDependencies = chart.metadata.dependencies;
-  if (declaredDependencies === undefined || declaredDependencies === null) return;
+  const { lock, metadata } = chart;
+  if (lock === undefined) return updateDependencies(chart, chartPath, options, sourceDateEpoch);
 
-  const lockedDependencies: LockedDependency[] = [];
-  const resolvedUrls = new Map<string, string>();
-  const resolvedDigests = new Map<string, string>();
-  for (const dependency of declaredDependencies) {
-    const repository = dependency.repository ?? "";
-    if (repository === "") {
-      lockedDependencies.push({ name: dependency.name, repository, version: dependency.version });
-      continue;
+  const context = await createContext(chartPath, options, sourceDateEpoch);
+  const declared = metadata.dependencies ?? [];
+  const dependencies = await resolveRepositories(declared, context);
+  const locked = lock.dependencies.map((dependency) => {
+    if (dependency === null) throw new Error("the lock file contains an empty dependency. Please update the dependencies");
+    return dependency;
+  });
+  if (hashDependencies(dependencies, locked) !== lock.digest) {
+    if (metadata.apiVersion !== "v1") {
+      throw new Error("the lock file (Chart.lock) is out of sync with the dependencies file (Chart.yaml). Please update the dependencies with 'helm dependency update'");
     }
-    if (repository.startsWith("file://")) {
-      const dependencyPath = resolveLocalDependencyPath(chart.path, repository);
-      const dependencyChart = await loadChart(dependencyPath);
-      const normalizedVersion = parseHelmVersion(dependencyChart.metadata.version);
-      const constraint = validConstraint(dependency);
-      if (normalizedVersion === undefined || !satisfiesHelmVersion(normalizedVersion, constraint)) {
-        throw new Error(`can't get a valid version for dependency ${dependency.name}`);
-      }
-      lockedDependencies.push({ name: dependency.name, repository, version: dependencyChart.metadata.version });
-      continue;
+    options.onWarning?.(formatHelmLog("INFO", "warning: a valid Helm v3 hash was not found. Checking against Helm v2 hash..."));
+    if (hashForHelm2(declared) !== lock.digest) {
+      throw new Error("the lock file (requirements.lock) is out of sync with the dependencies file (requirements.yaml). Please update the dependencies");
     }
-
-    const constraint = validConstraint(dependency);
-    if (repository.startsWith("oci://")) {
-      const version = await resolveOciChartVersion(
-        ociDependencyReference(repository, dependency.name),
-        dependency.version,
-        ociDependencyOptions(options),
-      );
-      lockedDependencies.push({ name: dependency.name, repository, version });
-      continue;
-    }
-
-    const resolvedRepository = await resolveRepository(repository, options);
-    const match = await selectRepositoryVersion(dependency.name, resolvedRepository.url, constraint, resolvedRepository, options);
-    lockedDependencies.push({ name: dependency.name, repository: resolvedRepository.url, version: match.version });
-    const key = dependencyKey(dependency.name, resolvedRepository.url, match.version);
-    resolvedUrls.set(key, match.url);
-    if (match.digest !== undefined) resolvedDigests.set(key, match.digest);
   }
 
-  const resolvedRequests = await resolveHashRepositories(declaredDependencies, options);
-  const digest = hashDependencies(resolvedRequests, lockedDependencies);
-  await materializeDependencies(chart.path, lockedDependencies, options, resolvedUrls, resolvedDigests);
-  const lockName = chart.metadata.apiVersion === "v1" ? "requirements.lock" : "Chart.lock";
-  const previousLock = chart.raw.get(lockName);
-  if (previousLock) {
-    const parsed = parseChartLock(previousLock.toString("utf8"), lockName);
-    if (parsed.digest === digest) return;
-  }
-
-  await writeChartLock(chart.path, lockName, { dependencies: lockedDependencies, digest, generated: formatLocalTimestamp(new Date()) });
+  const missing = locked.map(({ repository }) => repository).filter((repository) =>
+    isRemoteRepository(repository) && !context.repositories.some(({ url }) => isSameGoUrl(url, repository.replace(/\/$/u, ""))));
+  if (missing.length > 0) throw new Error(`no repository definition for ${missing.join(", ")}. Please add the missing repos via 'helm repo add'`);
+  await refreshKnownRepositories(context);
+  await saveDependencies(locked, context);
 }
 
-export async function buildChartDependencies(
-  chartPath = ".",
-  options: DependencyOperationOptions = {},
-): Promise<void> {
-  await validateDependencyRegistryTlsOptions(options);
-  const chart = await loadUnpackedChart(chartPath);
-  const lockName = chart.metadata.apiVersion === "v1" ? "requirements.lock" : "Chart.lock";
-  const lockSource = chart.raw.get(lockName);
-  if (!lockSource) {
-    await updateChartDependencies(chart.path, options);
-    return;
-  }
-
-  const lock = parseChartLock(lockSource.toString("utf8"), lockName);
-  const declaredDependencies = await resolveHashRepositories(chart.metadata.dependencies ?? [], options);
-  const hash = hashDependencies(declaredDependencies, lock.dependencies);
-  const legacyHashMatches = chart.metadata.apiVersion === "v1" && hashLegacyRequirements(declaredDependencies) === lock.digest;
-  if (hash !== lock.digest && !legacyHashMatches) {
-    const fileName = chart.metadata.apiVersion === "v1" ? "requirements.lock" : "Chart.lock";
-    const metadataFile = chart.metadata.apiVersion === "v1" ? "requirements.yaml" : "Chart.yaml";
-    const guidance = chart.metadata.apiVersion === "v1"
-      ? `the lock file (${fileName}) is out of sync with the dependencies file (${metadataFile}). Please update the dependencies`
-      : `the lock file (${fileName}) is out of sync with the dependencies file (${metadataFile}). Please update the dependencies with 'helm dependency update'`;
-    throw new Error(guidance);
-  }
-
-  const resolvedUrls = new Map<string, string>();
-  const resolvedDigests = new Map<string, string>();
-  for (const dependency of lock.dependencies) {
-    if (dependency.repository === "" || dependency.repository.startsWith("file://") || dependency.repository.startsWith("oci://")) continue;
-    const resolvedRepository = await resolveRepository(dependency.repository, options);
-    const match = await selectRepositoryVersion(dependency.name, resolvedRepository.url, dependency.version, resolvedRepository, options, dependency.version);
-    const key = dependencyKey(dependency.name, resolvedRepository.url, dependency.version);
-    resolvedUrls.set(key, match.url);
-    if (match.digest !== undefined) resolvedDigests.set(key, match.digest);
-  }
-  await materializeDependencies(chart.path, lock.dependencies, options, resolvedUrls, resolvedDigests);
-}
-
-async function resolveHashRepositories(dependencies: readonly ChartDependency[], options: DependencyOperationOptions): Promise<ChartDependency[]> {
-  return Promise.all(dependencies.map(async (dependency) => {
-    const repository = dependency.repository ?? "";
-    if (!repository.startsWith("@") && !repository.startsWith("alias:")) return dependency;
-    const resolved = await resolveRepository(repository, options);
-    return { ...dependency, repository: resolved.url };
-  }));
-}
-
-async function validateDependencyRegistryTlsOptions(
-  options: Pick<DependencyOperationOptions, "certFile" | "keyFile" | "caFile" | "insecureSkipTlsVerify">,
-): Promise<void> {
-  const certFile = options.certFile ?? "";
-  const keyFile = options.keyFile ?? "";
-  const caFile = options.caFile ?? "";
-  if (certFile === "" && keyFile === "" && caFile === "") return;
-
-  const failures: string[] = [];
-  let certificate: Buffer | undefined;
-  let privateKey: Buffer | undefined;
-  let ca: Buffer | undefined;
-  if (certFile !== "" || keyFile !== "") {
-    try {
-      certificate = await readFile(certFile);
-    } catch (error) {
-      failures.push(`unable to read cert file: ${JSON.stringify(certFile)}: ${dependencyFileOpenError(certFile, error)}`);
-    }
-    if (certificate !== undefined) {
-      try {
-        privateKey = await readFile(keyFile);
-      } catch (error) {
-        failures.push(`unable to read key file: ${JSON.stringify(keyFile)}: ${dependencyFileOpenError(keyFile, error)}`);
-      }
-    }
-  }
-  if (caFile !== "") {
-    try {
-      ca = await readFile(caFile);
-    } catch (error) {
-      failures.push(`can't read CA file: ${JSON.stringify(caFile)}: ${dependencyFileOpenError(caFile, error)}`);
-    }
-  }
-  if (failures.length > 0) {
-    throw new Error(`missing registry client: can't create TLS config for client: ${failures.join("\n")}`);
-  }
-
-  if (certificate && certificate.length > 0 && privateKey && privateKey.length > 0) {
-    try {
-      createSecureContext({ cert: certificate, key: privateKey });
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(`missing registry client: can't create TLS config for client: unable to load cert from key pair: ${detail}`, { cause: error });
-    }
-  }
-  if (ca && ca.length > 0) {
-    try {
-      createSecureContext({ ca });
-    } catch (error) {
-      throw new Error("missing registry client: can't create TLS config for client: failed to append certificates from pem block", { cause: error });
-    }
-  }
-}
-
-function dependencyFileOpenError(filePath: string, error: unknown): string {
-  if (typeof error === "object" && error !== null && "code" in error) {
-    if (error.code === "ENOENT") return `open ${filePath}: no such file or directory`;
-    if (error.code === "ENOTDIR") return `open ${filePath}: not a directory`;
-    if (error.code === "EACCES") return `open ${filePath}: permission denied`;
-  }
-  return error instanceof Error ? error.message : String(error);
+async function checkOptions(options: DependencyOperationOptions): Promise<Date | undefined> {
+  const sourceDateEpoch = resolveSourceDateEpoch(options.sourceDateEpoch);
+  await checkTlsFiles(options);
+  return sourceDateEpoch;
 }
 
 async function loadUnpackedChart(chartPath: string): Promise<HelmChart> {
-  const absolutePath = path.resolve(chartPath);
-  const stats = await stat(absolutePath).catch((error: unknown) => {
-    if (isMissingFile(error)) {
-      throw new Error(`could not find ${chartPath}: stat ${chartPath}: no such file or directory`, { cause: error });
-    }
-    throw error;
-  });
+  const stats = await withErrorPrefix(`could not find ${chartPath}`, () => stat(chartPath));
   if (!stats.isDirectory()) throw new Error("only unpacked charts can be updated");
+  return loadChart(chartPath, { anyApiVersion: true });
+}
+
+async function createContext(chartPath: string, options: DependencyOperationOptions, sourceDateEpoch: Date | undefined): Promise<OperationContext> {
+  const { repositories } = await loadRepositoryFileIfExists(options.repositoryConfig);
+  const indexes = new Map<string, Promise<RepositoryIndex>>();
+  const loadIndex = (repositoryName: string): Promise<RepositoryIndex> => {
+    const index = indexes.get(repositoryName) ?? loadRepositoryIndex(getIndexCachePath(repositoryName, options.repositoryCache), options.onWarning);
+    indexes.set(repositoryName, index);
+    return index;
+  };
+  let registryClient: Promise<RegistryClient> | undefined;
+  const getRegistryClient = (): Promise<RegistryClient> => registryClient ??= createRegistryClient(getRegistryOptions(options));
+  return { options, sourceDateEpoch, chartPath, repositories, loadIndex, getRegistryClient };
+}
+
+async function updateDependencies(
+  chart: HelmChart,
+  chartPath: string,
+  options: DependencyOperationOptions,
+  sourceDateEpoch: Date | undefined,
+): Promise<void> {
+  const declared = chart.metadata.dependencies;
+  if (!declared) return;
+  const context = await createContext(chartPath, options, sourceDateEpoch);
+  const dependencies = await resolveRepositories(declared, context);
+  const unmanaged = dependencies.map(({ repository }) => repository)
+    .filter((repository) => isRemoteRepository(repository) && !findRepository(repository, context))
+    .map((url) => createRepository({ name: getUnmanagedName(url), url }));
+  if (!options.skipRefresh && unmanaged.length > 0) {
+    options.onMessage?.("Getting updates for unmanaged Helm repositories...\n");
+    await refreshRepositories(removeDuplicates(unmanaged), options);
+  }
+  await refreshKnownRepositories(context);
+
+  const locked = await lockDependencies(dependencies, context);
+  await saveDependencies(locked, context);
+  const digest = hashDependencies(dependencies, locked);
+  if (chart.lock?.digest === digest) return;
+  await writeLock(chartPath, chart.metadata.apiVersion === "v1" ? "requirements.lock" : "Chart.lock", stringifyYaml({
+    dependencies: locked.map(goChartDependency),
+    digest,
+    generated: formatGoLocalTime(new Date()),
+  }));
+}
+
+function isRemoteRepository(repository: string): boolean {
+  return repository !== "" && !repository.startsWith(localPrefix) && !repository.startsWith(registryPrefix);
+}
+
+function findRepository(url: string, { repositories }: OperationContext): HelmRepositoryEntry | undefined {
+  return repositories.find((repository) => isSameGoUrl(repository.url, url));
+}
+
+/** The name under which the index of a repository that is not in the repositories file is cached. */
+function getUnmanagedName(url: string): string {
+  return `helm-manager-${createHash("sha256").update(url).digest("hex")}`;
+}
+
+/** Replaces aliases by URLs, and checks that the repositories of all dependencies can be used. */
+async function resolveRepositories(dependencies: readonly ChartDependency[], context: OperationContext): Promise<readonly DeclaredDependency[]> {
+  const missing: string[] = [];
+  const resolved: DeclaredDependency[] = [];
+  for (const dependency of dependencies) {
+    let { repository = "" } = dependency;
+    if (repository.startsWith(localPrefix)) {
+      await findLocalPath(repository, context.chartPath);
+      if (context.options.debug) context.options.onMessage?.(`Repository from local path: ${repository}\n`);
+    } else if (isRemoteRepository(repository)) {
+      const alias = /^(?:@|alias:)(.*)$/su.exec(repository)?.[1];
+      const known = context.repositories.find(({ name }) => name === alias);
+      if (known) repository = known.url;
+      else if (!findRepository(repository, context) && !isRequestUrl(repository)) missing.push(repository);
+    }
+    resolved.push({ ...dependency, repository });
+  }
+  if (missing.length === 0) return resolved;
+
+  const hasPlainName = missing.some((repository) => !repository.includes("//") && !/^(?:@|alias:)/u.test(repository));
+  throw new Error(`no repository definition for ${missing.join(", ")}. Please add them via 'helm repo add'${hasPlainName ? `
+Note that repositories must be URLs or aliases. For example, to refer to the "example"
+repository, use "https://charts.example.com/" or "@example" instead of
+"example". Don't forget to add the repo, too ('helm repo add').` : ""}`);
+}
+
+/** Whether Go's url.ParseRequestURI accepts a text. */
+function isRequestUrl(text: string): boolean {
   try {
-    return await loadChart(absolutePath);
-  } catch (error) {
-    if (isMissingChartMetadataError(error)) throw new Error("Chart.yaml file is missing", { cause: error });
-    throw error;
+    return parseGoUrl(text).scheme !== "" || text.startsWith("/");
+  } catch {
+    return false;
   }
 }
 
-async function materializeDependencies(
-  chartPath: string,
-  dependencies: readonly LockedDependency[],
-  options: DependencyOperationOptions,
-  resolvedUrls: ReadonlyMap<string, string>,
-  resolvedDigests: ReadonlyMap<string, string>,
-): Promise<void> {
-  const chartsDirectory = path.join(chartPath, "charts");
+async function findLocalPath(repository: string, chartPath: string): Promise<string> {
+  const target = repository.startsWith(localPrefix) ? repository.slice(localPrefix.length) : repository;
+  const localPath = target.startsWith("/") ? joinFilePath(target) : joinFilePath(chartPath, target);
   try {
-    const chartsStats = await stat(chartsDirectory);
-    if (!chartsStats.isDirectory()) throw new Error(`${JSON.stringify(chartsDirectory)} is not a directory`);
+    await stat(localPath);
+  } catch (error) {
+    if (isMissingFile(error)) throw new Error(`directory ${localPath} not found`, { cause: error });
+    throw error;
+  }
+  return localPath;
+}
+
+async function refreshKnownRepositories({ repositories, options }: OperationContext): Promise<void> {
+  if (options.skipRefresh || repositories.length === 0) return;
+  options.onMessage?.("Hang tight while we grab the latest from your chart repositories...\n");
+  await refreshRepositories(removeDuplicates(repositories), options);
+  options.onMessage?.("Update Complete. ⎈Happy Helming!⎈\n");
+}
+
+/** Of repositories with the same URL, Helm only updates the last one. */
+function removeDuplicates(repositories: readonly HelmRepositoryEntry[]): readonly HelmRepositoryEntry[] {
+  return [...new Map(repositories.map((repository) => [repository.url.replace(/\/$/u, ""), repository])).values()];
+}
+
+/** Picks the version of each dependency. */
+async function lockDependencies(dependencies: readonly Dependency[], context: OperationContext): Promise<readonly Dependency[]> {
+  const locked: Dependency[] = [];
+  const missing: string[] = [];
+  for (const dependency of dependencies) {
+    const { name, repository } = dependency;
+    const constraint = parseDependencyConstraint(dependency, quoteGoString(name));
+    const version = await findVersion(dependency, constraint, context);
+    if (version === undefined) missing.push(`${quoteGoString(name)} (repository ${quoteGoString(repository)}, version ${quoteGoString(dependency.version)})`);
+    else locked.push({ name, repository, version });
+  }
+  if (missing.length > 0) {
+    throw new Error(`can't get a valid version for ${missing.length} subchart(s): ${missing.join(", ")}. Make sure a matching chart version exists in the repo, or change the version constraint in Chart.yaml`);
+  }
+  return locked;
+}
+
+function parseDependencyConstraint({ version }: Dependency, displayName: string): VersionConstraint {
+  try {
+    return parseConstraint(version);
+  } catch (error) {
+    throw new Error(`dependency ${displayName} has an invalid version/constraint format: ${errorMessage(error)}`, { cause: error });
+  }
+}
+
+async function findVersion(dependency: Dependency, constraint: VersionConstraint, context: OperationContext): Promise<string | undefined> {
+  const { name, repository, version: wantedVersion } = dependency;
+  const matches = (version: string): boolean => {
+    const parsed = tryParseVersion(version);
+    return parsed !== undefined && satisfiesConstraint(parsed, constraint);
+  };
+  if (repository === "") {
+    await findLocalPath(path.join("charts", name), context.chartPath);
+    return wantedVersion;
+  }
+  if (repository.startsWith(localPrefix)) {
+    const { metadata } = await loadChart(await findLocalPath(repository, context.chartPath), { anyApiVersion: true });
+    return matches(metadata.version) ? metadata.version : undefined;
+  }
+  if (repository.startsWith(registryPrefix)) {
+    if (tryParseVersion(wantedVersion)) return wantedVersion;
+    const versions = await withErrorPrefix(
+      `could not retrieve list of tags for repository ${repository}`,
+      async () => (await context.getRegistryClient()).listVersions(`${repository}/${name}`),
+    );
+    // Without a match the download reports what is wrong.
+    return versions.find(matches) ?? wantedVersion;
+  }
+
+  const repositoryName = findRepository(repository, context)?.name ?? getUnmanagedName(repository);
+  const index = await withErrorPrefix(
+    `no cached repository for ${repositoryName} found. (try 'helm repo update')`,
+    () => context.loadIndex(repositoryName),
+  );
+  const versions = getChartVersions(index, name);
+  if (versions === undefined) throw new Error(`${name} chart not found in repo ${repository}`);
+  return versions.find(({ version, urls }) => urls !== undefined && urls.length > 0 && matches(version))?.version;
+}
+
+/** Downloads all dependencies, and only then changes the charts directory. */
+async function saveDependencies(dependencies: readonly Dependency[], context: OperationContext): Promise<void> {
+  const { options, chartPath } = context;
+  const chartsDirectory = joinFilePath(chartPath, "charts");
+  await createChartsDirectory(chartsDirectory);
+  options.onMessage?.(`Saving ${dependencies.length} charts\n`);
+  const archives = new Map<string, Buffer>();
+  const downloadedUrls = new Set<string>();
+  for (const dependency of dependencies) {
+    if (dependency.repository === "") {
+      options.onMessage?.(`Dependency ${dependency.name} did not declare a repository. Assuming it exists in the charts directory\n`);
+    }
+    try {
+      if (dependency.repository === "") await checkInstalledDependency(chartsDirectory, dependency);
+      else if (dependency.repository.startsWith(localPrefix)) {
+        if (options.debug) options.onMessage?.(`Archiving ${dependency.name} from repo ${dependency.repository}\n`);
+        const [name, archive] = await archiveLocalChart(dependency, context);
+        archives.set(name, archive);
+      } else {
+        const chart = await downloadDependency(dependency, downloadedUrls, context);
+        if (chart) archives.set(chart.fileName, chart.archive);
+      }
+    } catch (error) {
+      if (!(error instanceof UnreadableDependencyError)) options.onMessage?.(`Save error occurred:  ${errorMessage(error)}\n`);
+      throw error;
+    }
+  }
+  await replaceArchives(chartsDirectory, archives, dependencies, options);
+}
+
+/** A dependency in the charts directory that cannot be read. Helm does not call this a save error. */
+class UnreadableDependencyError extends Error {}
+
+async function createChartsDirectory(chartsDirectory: string): Promise<void> {
+  try {
+    if (!(await stat(chartsDirectory)).isDirectory()) throw new Error(`${quoteGoString(chartsDirectory)} is not a directory`);
   } catch (error) {
     if (!isMissingFile(error)) throw error;
     await mkdir(chartsDirectory, { recursive: true, mode: 0o755 });
   }
-
-  const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-dependencies-"));
-  try {
-    options.onMessage?.(`Saving ${dependencies.length} charts\n`);
-    for (const dependency of dependencies) {
-      if (dependency.repository === "") {
-        options.onMessage?.(`Dependency ${dependency.name} did not declare a repository. Assuming it exists in the charts directory\n`);
-        await validateInstalledDependency(chartPath, dependency);
-        continue;
-      }
-      if (dependency.repository.startsWith("file://")) {
-        if (options.debug) options.onMessage?.(`Archiving ${dependency.name} from repo ${dependency.repository}\n`);
-        const dependencyPath = resolveLocalDependencyPath(chartPath, dependency.repository);
-        const sourceChart = await loadChart(dependencyPath);
-        const normalizedVersion = parseHelmVersion(sourceChart.metadata.version);
-        const constraint = validConstraint(dependency);
-        if (normalizedVersion === undefined || !satisfiesHelmVersion(normalizedVersion, constraint)) {
-          throw new Error(`dependency ${dependency.name} at version ${sourceChart.metadata.version} does not satisfy the constraint ${dependency.version}`);
-        }
-        await packageChart(dependencyPath, {
-          destination: temporaryDirectory,
-          ...(options.sourceDateEpoch === undefined ? {} : { sourceDateEpoch: options.sourceDateEpoch }),
-        });
-        continue;
-      }
-
-      options.onMessage?.(`Downloading ${dependency.name} from repo ${dependency.repository}\n`);
-      let downloadedArchive: Buffer;
-      let archiveName: string;
-      let chartUrl: string;
-      let chartRepository: ResolvedRepository | undefined;
-      if (dependency.repository.startsWith("oci://")) {
-        const artifact = await downloadOciChart(ociDependencyReference(dependency.repository, dependency.name), {
-          ...ociDependencyOptions(options),
-          version: dependency.version,
-        });
-        downloadedArchive = artifact.archive;
-        archiveName = artifact.archiveName;
-        chartUrl = artifact.url;
-      } else {
-        chartRepository = await resolveRepository(dependency.repository, options);
-        const key = dependencyKey(dependency.name, dependency.repository, dependency.version);
-        const selected = resolvedUrls.has(key) ? undefined : await selectRepositoryVersion(
-          dependency.name,
-          dependency.repository,
-          validConstraint(dependency),
-          chartRepository,
-          options,
-          dependency.version,
-        );
-        chartUrl = resolvedUrls.get(key) ?? selected?.url ?? "";
-        if (chartUrl === "") throw new Error(`could not resolve chart URL for dependency ${dependency.name}`);
-        const chartDigest = resolvedDigests.get(key) ?? selected?.digest;
-        if (chartUrl.startsWith("oci://")) {
-          const artifact = await downloadOciChart(chartUrl, { ...ociDependencyOptions(options), version: dependency.version });
-          downloadedArchive = artifact.archive;
-          archiveName = artifact.archiveName;
-        } else {
-          downloadedArchive = await downloadChartArchive(chartUrl, chartRepository, options, chartDigest);
-          archiveName = archiveFilename(chartUrl);
-        }
-      }
-      if (path.basename(archiveName) !== archiveName || archiveName === "." || archiveName === "..") {
-        throw new Error(`invalid chart archive name ${JSON.stringify(archiveName)}`);
-      }
-      const temporaryArchivePath = path.join(temporaryDirectory, archiveName);
-      await writeFile(temporaryArchivePath, downloadedArchive);
-      const downloadedChart = await loadChart(temporaryArchivePath);
-      if (downloadedChart.metadata.name !== dependency.name) {
-        throw new Error(`chart ${chartUrl} has name ${downloadedChart.metadata.name}, expected ${dependency.name}`);
-      }
-      const downloadedVersion = parseHelmVersion(downloadedChart.metadata.version);
-      const lockedVersion = parseHelmVersion(dependency.version);
-      if (downloadedVersion === undefined || lockedVersion === undefined || !semver.eq(downloadedVersion, lockedVersion)) {
-        throw new Error(`chart ${chartUrl} has version ${downloadedChart.metadata.version}, expected ${dependency.version}`);
-      }
-      if (options.verify) {
-        const provenanceUrl = `${chartUrl}.prov`;
-        let provenance: Buffer;
-        try {
-          provenance = dependency.repository.startsWith("oci://")
-            ? (await downloadOciProvenance(chartUrl, ociDependencyOptions(options))).provenance
-            : await downloadRepositoryContent(provenanceUrl, chartRepository as ResolvedRepository, options.timeoutMs, undefined, options);
-        } catch (error) {
-          throw new Error(`failed to fetch provenance ${JSON.stringify(provenanceUrl)}`, { cause: error });
-        }
-        await verifyChartBytes(downloadedArchive, provenance, archiveName, options.keyringPath);
-      }
-    }
-
-    const stagedEntries = await readdir(temporaryDirectory, { withFileTypes: true });
-    const stagedNames = new Set(stagedEntries.filter((entry) => entry.isFile()).map((entry) => entry.name));
-    for (const name of stagedNames) await copyFile(path.join(temporaryDirectory, name), path.join(chartsDirectory, name));
-
-    options.onMessage?.("Deleting outdated charts\n");
-    const localDependencyNames = new Set(dependencies.filter((dependency) => dependency.repository === "").map((dependency) => dependency.name));
-    for (const entry of await readdir(chartsDirectory, { withFileTypes: true })) {
-      if (entry.isDirectory() || stagedNames.has(entry.name) || !entry.name.endsWith(".tgz")) continue;
-      const archivePath = path.join(chartsDirectory, entry.name);
-      let existingChart: HelmChart;
-      try {
-        existingChart = await loadChart(archivePath);
-      } catch (error) {
-        options.onMessage?.(`Could not verify ${archivePath} for deletion: ${errorMessage(error)} (Skipping)\n`);
-        continue;
-      }
-      if (localDependencyNames.has(existingChart.metadata.name)) continue;
-      await rm(archivePath);
-    }
-  } finally {
-    await rm(temporaryDirectory, { recursive: true, force: true });
-  }
 }
 
-async function validateInstalledDependency(chartPath: string, dependency: LockedDependency): Promise<void> {
-  const dependencyPath = path.join(chartPath, "charts", dependency.name);
-  let installed: HelmChart;
+async function checkInstalledDependency(chartsDirectory: string, dependency: Dependency): Promise<void> {
+  const { name, version } = dependency;
+  const dependencyPath = joinFilePath(chartsDirectory, name);
+  let installedVersion: string;
+  let constraint: VersionConstraint;
   try {
-    installed = await loadChart(dependencyPath);
+    const chart = await withErrorPrefix(`unable to load chart '${dependencyPath}'`, () => loadChart(dependencyPath, { anyApiVersion: true }));
+    installedVersion = chart.metadata.version;
+    constraint = parseDependencyConstraint(dependency, name);
   } catch (error) {
-    throw new Error(`unable to load chart '${dependencyPath}': ${errorMessage(error)}`, { cause: error });
+    throw new UnreadableDependencyError(errorMessage(error), { cause: error });
   }
-  const normalizedVersion = parseHelmVersion(installed.metadata.version);
-  const constraint = validConstraint(dependency);
-  if (normalizedVersion === undefined) throw new Error(`invalid version ${dependency.version} for dependency ${dependency.name}`);
-  if (!satisfiesHelmVersion(normalizedVersion, constraint)) {
-    throw new Error(`dependency ${dependency.name} at version ${installed.metadata.version} does not satisfy the constraint ${dependency.version}`);
+  if (!satisfiesConstraint(parseVersion(installedVersion), constraint)) {
+    throw new Error(`dependency ${name} at version ${installedVersion} does not satisfy the constraint ${version}`);
   }
 }
 
-function resolveLocalDependencyPath(chartPath: string, repository: string): string {
-  const localPath = repository.slice("file://".length);
-  return path.isAbsolute(localPath) ? path.resolve(localPath) : path.resolve(chartPath, localPath);
+async function archiveLocalChart(dependency: Dependency, { chartPath, sourceDateEpoch }: OperationContext): Promise<readonly [name: string, archive: Buffer]> {
+  const chart = await loadChart(await findLocalPath(dependency.repository, chartPath), { anyApiVersion: true });
+  const constraint = parseDependencyConstraint(dependency, dependency.name);
+  if (!satisfiesConstraint(parseVersion(chart.metadata.version), constraint)) throw new Error(`can't get a valid version for dependency ${dependency.name}`);
+  return [getChartArchiveName(chart), createChartArchive(chart, sourceDateEpoch)];
 }
 
-async function resolveRepository(repository: string, options: DependencyOperationOptions): Promise<ResolvedRepository> {
-  const configured = await readChartRepositories({
-    ...(options.repositoryConfig === undefined ? {} : { repositoryConfig: options.repositoryConfig }),
-  });
-  const alias = repository.startsWith("alias:")
-    ? repository.slice("alias:".length)
-    : repository.startsWith("@")
-      ? repository.slice(1)
-      : undefined;
-  if (alias !== undefined) {
-    const match = configured.find((item) => item.name === alias);
-    if (!match) throw new Error(`no repository definition for ${repository}. Please add them via 'helm repo add'`);
-    return match;
+/** Returns undefined for a chart that was already downloaded for another dependency. */
+async function downloadDependency(dependency: Dependency, downloadedUrls: Set<string>, context: OperationContext): Promise<DownloadedChart | undefined> {
+  const { options } = context;
+  const { name, repository, version } = dependency;
+  const downloading = (): void => options.onMessage?.(`Downloading ${name} from repo ${repository}\n`);
+  let chart: DownloadedChart;
+  if (repository.startsWith(registryPrefix)) {
+    downloading();
+    const reference = `${repository}/${name}`;
+    chart = await withErrorPrefix(
+      `could not download ${reference}`,
+      async () => downloadChart(reference, version, { ...options, registryClient: await context.getRegistryClient() }),
+    );
+  } else {
+    const source = await withErrorPrefix("could not find ", () => findDownload(dependency, context));
+    if (downloadedUrls.has(source.url)) {
+      options.onMessage?.(`Already downloaded ${name} from repo ${repository}\n`);
+      return undefined;
+    }
+    downloading();
+    chart = await withErrorPrefix(
+      `could not download ${source.url}`,
+      () => downloadChartFromRepository(source.url, source.digest, source.repository, getDownloadOptions(options)),
+    );
+    downloadedUrls.add(source.url);
   }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(repository);
-  } catch {
-    throw new Error(`no repository definition for ${repository}. Please add them via 'helm repo add'`);
+  if (options.verify) {
+    const url = repository.startsWith(registryPrefix) ? `${repository}/${name}` : chart.url;
+    await withErrorPrefix(`could not download ${url}`, async () => {
+      const provenance = await chart.fetchProvenance(true);
+      const result = await verifyChartBytes(chart.archive, provenance ?? Buffer.alloc(0), chart.fileName, options.keyringPath);
+      options.onMessage?.(formatVerification(result));
+    });
   }
-  const normalizedUrl = removeTrailingSlashes(parsed.toString());
-  const match = configured.find((item) => removeTrailingSlashes(item.url) === normalizedUrl);
-  if (match) return match;
-  const cacheName = `helm-manager-${createHash("sha256").update(normalizedUrl).digest("hex")}`;
-  return {
-    name: cacheName,
-    url: normalizedUrl,
-    username: "",
-    password: "",
-    certFile: "",
-    keyFile: "",
-    caFile: "",
-    insecure_skip_tls_verify: false,
-    pass_credentials_all: false,
-  };
+  return chart;
 }
 
-function ociDependencyReference(repository: string, chartName: string): string {
-  return `${repository.replace(/\/+$/u, "")}/${chartName}`;
+async function findDownload(
+  { name, repository: repositoryUrl, version }: Dependency,
+  context: OperationContext,
+): Promise<{ readonly url: string; readonly digest: string; readonly repository: HelmRepositoryEntry }> {
+  const repository = findRepository(repositoryUrl, context);
+  if (!repository) {
+    const unmanaged = createRepository({ url: repositoryUrl });
+    const url = await withErrorPrefix(
+      `chart ${name} not found in ${repositoryUrl}`,
+      () => findChartUrl(unmanaged, name, version, getDownloadOptions(context.options)),
+    );
+    return { url, digest: "", repository: unmanaged };
+  }
+  const versions = getChartVersions(await context.loadIndex(repository.name), name);
+  if (versions === undefined) throw new Error("entry not found");
+  const found = versions.find((candidate) => candidate.urls?.[0] !== undefined && (version === "" || isSameVersion(version, candidate.version)));
+  const url = found?.urls?.[0];
+  if (found === undefined || url === undefined) throw new Error("no matching version");
+  return { url: resolveRepositoryUrl(repositoryUrl, url), digest: found.digest ?? "", repository };
 }
 
-function ociDependencyOptions(options: DependencyOperationOptions): Parameters<typeof downloadOciChart>[1] {
-  return {
-    ...(options.registryConfig === undefined ? {} : { registryConfig: options.registryConfig }),
-    ...(options.plainHttp === undefined ? {} : { plainHttp: options.plainHttp }),
-    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-    ...(!options.passCredentialsAll || options.username === undefined ? {} : { username: options.username }),
-    ...(!options.passCredentialsAll || options.password === undefined ? {} : { password: options.password }),
-    ...(options.certFile === undefined ? {} : { certFile: options.certFile }),
-    ...(options.keyFile === undefined ? {} : { keyFile: options.keyFile }),
-    ...(options.caFile === undefined ? {} : { caFile: options.caFile }),
-    ...(options.insecureSkipTlsVerify === undefined ? {} : { insecureSkipTlsVerify: options.insecureSkipTlsVerify }),
-  };
+function isSameVersion(left: string, right: string): boolean {
+  const leftVersion = tryParseVersion(left);
+  if (!leftVersion) return left === right;
+  const rightVersion = tryParseVersion(right);
+  return rightVersion !== undefined && compareVersions(leftVersion, rightVersion) === 0;
 }
 
-async function selectRepositoryVersion(
-  chartName: string,
-  repositoryUrl: string,
-  versionConstraint: string,
-  repository: ResolvedRepository,
+function getDownloadOptions(options: DependencyOperationOptions): ChartDownloadOptions {
+  const { username: _username, password: _password, certFile: _certFile, keyFile: _keyFile, caFile: _caFile, insecureSkipTlsVerify: _insecure, ...others } = options;
+  return others;
+}
+
+function getRegistryOptions(options: DependencyOperationOptions): ChartDownloadOptions {
+  const { username: _username, password: _password, ...others } = options;
+  return options.passCredentialsAll ? options : others;
+}
+
+/** Moves the new archives into the charts directory, and deletes the archives of other versions. */
+async function replaceArchives(
+  chartsDirectory: string,
+  archives: ReadonlyMap<string, Buffer>,
+  dependencies: readonly Dependency[],
   options: DependencyOperationOptions,
-  exactVersion?: string,
-): Promise<SelectedRepositoryChart> {
-  const index = await loadRepositoryIndex(repository, options);
-  const entries = isRecord(index) && isRecord(index.entries) && Object.hasOwn(index.entries, chartName) ? index.entries[chartName] : undefined;
-  if (!Array.isArray(entries)) throw new Error(`${chartName} chart not found in repo ${repositoryUrl}`);
+): Promise<void> {
+  const existingFiles = await readdir(chartsDirectory, { withFileTypes: true });
+  for (const [name, archive] of archives) await writeFileAtomically(path.join(chartsDirectory, name), archive);
 
-  const candidates = entries.flatMap((entry): Array<{ readonly version: string; readonly normalizedVersion: string; readonly url: string; readonly digest?: string }> => {
-    if (!isRecord(entry) || typeof entry.version !== "string" || !Array.isArray(entry.urls)) return [];
-    const normalizedVersion = parseHelmVersion(entry.version);
-    const firstUrl = entry.urls.find((url): url is string => typeof url === "string" && url !== "");
-    if (normalizedVersion === undefined || firstUrl === undefined) return [];
-    return [{
-      version: entry.version,
-      normalizedVersion,
-      url: resolveChartUrl(repository.url, firstUrl),
-      ...(typeof entry.digest === "string" && entry.digest !== "" ? { digest: entry.digest } : {}),
-    }];
-  });
-  candidates.sort((left, right) => semver.rcompare(left.normalizedVersion, right.normalizedVersion));
-  const match = (exactVersion === undefined ? undefined : candidates.find((candidate) => candidate.version === exactVersion)) ??
-    candidates.find((candidate) => satisfiesHelmVersion(candidate.normalizedVersion, versionConstraint));
-  if (!match) {
-    throw new Error(exactVersion === undefined
-      ? `can't get a valid version for dependency ${chartName}`
-      : `no matching version for dependency ${chartName} at ${exactVersion}`);
-  }
-  return { version: match.version, url: match.url, ...(match.digest === undefined ? {} : { digest: match.digest }) };
-}
-
-async function loadRepositoryIndex(repository: ResolvedRepository, options: DependencyOperationOptions): Promise<unknown> {
-  const cacheDirectory = path.resolve(options.repositoryCache ?? defaultRepositoryCachePath());
-  const cachePath = path.join(cacheDirectory, `${repository.name}-index.yaml`);
-  if (options.skipRefresh) {
+  options.onMessage?.("Deleting outdated charts\n");
+  const installedNames = new Set(dependencies.filter(({ repository }) => repository === "").map(({ name }) => name));
+  for (const file of existingFiles.sort((left, right) => left.name < right.name ? -1 : 1)) {
+    if (file.isDirectory() || archives.has(file.name)) continue;
+    const filePath = joinFilePath(chartsDirectory, file.name);
+    let chartName: string;
     try {
-      return parseYamlDocument(await readFile(cachePath, "utf8"), cachePath);
+      if ((await stat(filePath)).isDirectory()) throw new Error("cannot load a directory");
+      chartName = (await loadChart(filePath, { anyApiVersion: true })).metadata.name;
     } catch (error) {
-      if (!isMissingFile(error)) throw error;
-      throw new Error(`no cached repository for ${repository.name} found. (try 'helm repo update')`, { cause: error });
+      options.onMessage?.(`Could not verify ${filePath} for deletion: ${errorMessage(error)} (Skipping)\n`);
+      continue;
     }
-  }
-
-  const indexUrl = new URL("index.yaml", `${removeTrailingSlashes(repository.url)}/`).toString();
-  const source = (await downloadRepositoryContent(
-    indexUrl,
-    repository,
-    options.timeoutMs,
-    undefined,
-    options,
-  )).toString("utf8");
-  const index = parseYamlDocument(source, indexUrl);
-  await mkdir(cacheDirectory, { recursive: true });
-  await writeFile(cachePath, source, { mode: 0o644 });
-  return index;
-}
-
-async function downloadChartArchive(
-  url: string,
-  repository: ResolvedRepository,
-  options: DependencyOperationOptions,
-  digest?: string,
-): Promise<Buffer> {
-  if (digest !== undefined) {
-    const cacheRoot = options.contentCache ?? getHelmEnvironment().HELM_CONTENT_CACHE ?? path.join(os.homedir(), ".cache", "helm", "content");
+    if (installedNames.has(chartName)) continue;
     try {
-      const cached = await readCachedContent(cacheRoot, digest, "chart");
-      if (cached !== undefined) return cached;
-    } catch {
-      // Helm continues with the repository request when a cached file cannot be read.
+      await rm(filePath);
+    } catch (error) {
+      options.onMessage?.(`Could not delete ${filePath}: ${errorMessage(error)} (Skipping)`);
     }
   }
-  return downloadRepositoryContent(url, repository, options.timeoutMs, undefined, options);
 }
 
-function resolveChartUrl(repositoryUrl: string, chartUrl: string): string {
+function hashDependencies(declared: readonly ChartDependency[], locked: readonly (Dependency | ChartLockDependency)[]): string {
+  return hashJson([declared.map(goChartDependency), locked.map(goChartDependency)]);
+}
+
+function hashForHelm2(declared: readonly ChartDependency[]): string {
+  return hashJson({ dependencies: declared.map(goChartDependency) });
+}
+
+function hashJson(value: unknown): string {
+  return `sha256:${createHash("sha256").update(encodeGoJson(value)).digest("hex")}`;
+}
+
+async function writeLock(chartPath: string, fileName: string, content: string): Promise<void> {
+  const lockPath = joinFilePath(chartPath, fileName);
   try {
-    return new URL(chartUrl, `${removeTrailingSlashes(repositoryUrl)}/`).toString();
-  } catch {
-    throw new Error(`invalid chart URL ${JSON.stringify(chartUrl)} in repository ${repositoryUrl}`);
-  }
-}
-
-function archiveFilename(url: string): string {
-  try {
-    const encodedFilename = path.posix.basename(new URL(url).pathname);
-    let filename: string;
-    try { filename = decodeURIComponent(encodedFilename); } catch { filename = encodedFilename; }
-    return filename === "" || filename === "." || filename === "/" ? "chart.tgz" : filename;
-  } catch {
-    return "chart.tgz";
-  }
-}
-
-function dependencyKey(name: string, repository: string, version: string): string {
-  return JSON.stringify([name, repository, version]);
-}
-
-function removeTrailingSlashes(value: string): string {
-  return value.replace(/\/+$/u, "");
-}
-
-function validConstraint(dependency: Pick<ChartDependency, "name" | "version"> | LockedDependency): string {
-  const constraint = dependency.version;
-  if (!validHelmConstraint(constraint)) throw new Error(`dependency ${dependency.name} has an invalid version/constraint format`);
-  return constraint;
-}
-
-function parseChartLock(source: string, fileName: string): ChartLock {
-  const parsed = parseYamlDocument(source, fileName);
-  if (!isRecord(parsed)) throw new Error(`cannot load ${fileName}: expected a mapping`);
-  if (!Array.isArray(parsed.dependencies)) throw new Error(`cannot load ${fileName}: dependencies must be a list`);
-  if (typeof parsed.digest !== "string") throw new Error(`cannot load ${fileName}: digest must be a string`);
-  const dependencies = parsed.dependencies.map((dependency, index): LockedDependency => {
-    if (!isRecord(dependency) || typeof dependency.name !== "string" || typeof dependency.repository !== "string" || typeof dependency.version !== "string") {
-      throw new Error(`cannot load ${fileName}: dependencies[${index}] is invalid`);
-    }
-    return {
-      name: dependency.name,
-      repository: dependency.repository,
-      version: dependency.version,
-      ...(typeof dependency.condition === "string" ? { condition: dependency.condition } : {}),
-      ...(Array.isArray(dependency.tags) ? { tags: dependency.tags as string[] } : {}),
-      ...(typeof dependency.enabled === "boolean" ? { enabled: dependency.enabled } : {}),
-      ...(Array.isArray(dependency["import-values"]) ? { "import-values": dependency["import-values"] } : {}),
-      ...(typeof dependency.alias === "string" ? { alias: dependency.alias } : {}),
-    };
-  });
-  return {
-    dependencies,
-    digest: parsed.digest,
-    ...(typeof parsed.generated === "string" ? { generated: parsed.generated } : {}),
-  };
-}
-
-function hashDependencies(requests: readonly ChartDependency[], locked: readonly LockedDependency[]): string {
-  const data = goJsonStringify([requests.map(dependencyForHash), locked.map(dependencyForHash)]);
-  return `sha256:${createHash("sha256").update(data).digest("hex")}`;
-}
-
-function hashLegacyRequirements(requests: readonly ChartDependency[]): string {
-  const data = goJsonStringify({ dependencies: requests.map(dependencyForHash) });
-  return `sha256:${createHash("sha256").update(data).digest("hex")}`;
-}
-
-function dependencyForHash(dependency: ChartDependency | LockedDependency): Record<string, unknown> {
-  const normalized: Record<string, unknown> = {
-    name: dependency.name,
-    ...(dependency.version === "" ? {} : { version: dependency.version }),
-    repository: dependency.repository ?? "",
-  };
-  if (dependency.condition) normalized.condition = dependency.condition;
-  if (dependency.tags && dependency.tags.length > 0) normalized.tags = dependency.tags;
-  if (dependency.enabled) normalized.enabled = dependency.enabled;
-  if (dependency["import-values"] && dependency["import-values"].length > 0) normalized["import-values"] = dependency["import-values"];
-  if (dependency.alias) normalized.alias = dependency.alias;
-  return normalized;
-}
-
-function goJsonStringify(value: unknown): string {
-  return JSON.stringify(value)
-    .replaceAll("&", "\\u0026")
-    .replaceAll("<", "\\u003c")
-    .replaceAll(">", "\\u003e")
-    .replaceAll("\u2028", "\\u2028")
-    .replaceAll("\u2029", "\\u2029");
-}
-
-async function writeChartLock(chartPath: string, fileName: string, lock: ChartLock): Promise<void> {
-  const destination = path.join(chartPath, fileName);
-  try {
-    const stats = await lstat(destination);
-    if (stats.isSymbolicLink()) throw new Error(`the ${fileName} file is a symlink to ${JSON.stringify(await readlink(destination))}`);
+    if ((await lstat(lockPath)).isSymbolicLink()) throw new Error(`the ${fileName} file is a symlink to ${quoteGoString(await readlink(lockPath))}`);
   } catch (error) {
     if (!isMissingFile(error)) throw error;
   }
-
-  const generated = new Scalar(lock.generated ?? formatLocalTimestamp(new Date()));
-  generated.type = Scalar.QUOTE_DOUBLE;
-  const yamlLock = {
-    dependencies: lock.dependencies.map(dependencyForYaml),
-    digest: lock.digest,
-    generated,
-  };
-  await writeFile(destination, stringifyYaml(yamlLock, { indentSeq: false }), { mode: 0o644 });
-}
-
-function dependencyForYaml(dependency: LockedDependency): Record<string, unknown> {
-  const normalized: Record<string, unknown> = {
-    name: dependency.name,
-    repository: dependency.repository,
-    version: dependency.version,
-  };
-  if (dependency.condition) normalized.condition = dependency.condition;
-  if (dependency.tags && dependency.tags.length > 0) normalized.tags = dependency.tags;
-  if (dependency.enabled) normalized.enabled = dependency.enabled;
-  if (dependency["import-values"] && dependency["import-values"].length > 0) normalized["import-values"] = dependency["import-values"];
-  if (dependency.alias) normalized.alias = dependency.alias;
-  return normalized;
-}
-
-function formatLocalTimestamp(value: Date): string {
-  const offsetMinutes = -value.getTimezoneOffset();
-  const sign = offsetMinutes >= 0 ? "+" : "-";
-  const absoluteOffset = Math.abs(offsetMinutes);
-  const offset = `${sign}${String(Math.floor(absoluteOffset / 60)).padStart(2, "0")}:${String(absoluteOffset % 60).padStart(2, "0")}`;
-  const milliseconds = String(value.getMilliseconds()).padStart(3, "0");
-  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}T${String(value.getHours()).padStart(2, "0")}:${String(value.getMinutes()).padStart(2, "0")}:${String(value.getSeconds()).padStart(2, "0")}.${milliseconds}000000${offset}`;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function isMissingFile(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+  await writeFile(lockPath, content, { mode: 0o644 });
 }

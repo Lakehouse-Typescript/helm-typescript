@@ -1,11 +1,16 @@
-import { lstat, stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import semver from "semver";
-import { isMissingChartMetadataError, loadChart, type ChartDependency, type HelmChart } from "./chart.js";
-import { isStrictSemVerV2, parseHelmVersion } from "./helm-version.js";
+import { loadChart, type ChartDependency, type HelmChart } from "./chart.js";
+import { errorMessage } from "./go-errors.js";
+import { matchesGoPattern } from "./go-match.js";
+import { joinFilePath } from "./go-path.js";
+import { isStrictVersion, isValidConstraint, parseConstraint, satisfiesConstraint, tryParseVersion } from "./go-semver.js";
+import { quoteGoString } from "./go-quote.js";
 import { compareUtf8 } from "./string-order.js";
+import { formatTable } from "./table.js";
 
-export type ChartDependencyStatus = "ok" | "unpacked" | "missing" | "wrong version" | "invalid version" | "corrupt" | "misnamed" | "too many matches";
+export type ChartDependencyStatus =
+  | "ok" | "unpacked" | "missing" | "wrong version" | "invalid version" | "corrupt" | "misnamed" | "too many matches" | "bad pattern";
 
 export interface ChartDependencyRow {
   readonly name: string;
@@ -21,39 +26,28 @@ export interface ChartDependencyList {
 }
 
 export interface FormatDependencyListOptions {
+  /** Longer texts are cut off. The default is 80, and 0 means no limit. */
   readonly maxColumnWidth?: number;
 }
 
+/** Compares the dependencies in Chart.yaml with the content of the charts directory. */
 export async function listChartDependencies(chartPath = "."): Promise<ChartDependencyList> {
   const cleanedPath = path.normalize(chartPath);
-  try {
-    await stat(cleanedPath);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      throw new Error(`stat ${cleanedPath}: no such file or directory`, { cause: error });
-    }
-    throw error;
-  }
-  let chart: HelmChart;
-  try {
-    chart = await loadChart(cleanedPath);
-  } catch (error) {
-    if (isMissingChartMetadataError(error)) throw new Error("Chart.yaml file is missing", { cause: error });
-    throw error;
-  }
-  const declarations = chart.metadata.dependencies;
-  if (declarations === undefined || declarations === null) {
-    return { rows: [], warnings: [], hasDependencies: false };
-  }
+  const chart = await loadChart(cleanedPath, { anyApiVersion: true });
+  const { dependencies } = chart.metadata;
+  if (!dependencies) return { rows: [], warnings: [], hasDependencies: false };
 
-  const rows = declarations.map((dependency) => ({
+  const chartsDirectory = joinFilePath(cleanedPath, "charts");
+  const fileNames = await listFiles(chartsDirectory);
+  const rows = await Promise.all(dependencies.map(async (dependency) => ({
     name: dependency.name,
     version: dependency.version,
     repository: dependency.repository ?? "",
-    status: dependencyStatus(cleanedPath, chart, dependency),
-  }));
-  const warnings = await findUndeclaredChartWarnings(cleanedPath, chart, declarations);
-  return { rows, warnings, hasDependencies: true };
+    status: await getStatus(dependency, chart, chartsDirectory, fileNames),
+  })));
+  const names = new Set(dependencies.map(({ name }) => name));
+  const warnings = await Promise.all(fileNames.map((fileName) => checkFile(joinFilePath(chartsDirectory, fileName), names)));
+  return { rows, warnings: warnings.filter((warning) => warning !== ""), hasDependencies: true };
 }
 
 export function formatChartDependencyList(
@@ -61,125 +55,87 @@ export function formatChartDependencyList(
   result: ChartDependencyList,
   options: FormatDependencyListOptions = {},
 ): string {
+  if (!result.hasDependencies) return `WARNING: no dependencies at ${joinFilePath(chartPath, "charts")}\n`;
   const maxColumnWidth = options.maxColumnWidth ?? 80;
   if (!Number.isSafeInteger(maxColumnWidth) || maxColumnWidth < 0) throw new Error("maxColumnWidth must be a non-negative safe integer");
-  if (!result.hasDependencies) return `WARNING: no dependencies at ${path.join(path.normalize(chartPath), "charts")}\n`;
-  const header = ["NAME", "VERSION", "REPOSITORY", "STATUS"];
-  const rows = [header, ...result.rows.map((row) => [row.name, row.version, row.repository, row.status])];
-  const widths = header.map((_value, column) => Math.max(...rows.map((row) => displayWidth(row[column] ?? ""))));
-  const cappedWidths = widths.map((width) => maxColumnWidth === 0 ? width : Math.min(width, maxColumnWidth));
-  const output = rows.map((row) => row.map((value, column) => {
-    const width = cappedWidths[column] ?? 0;
-    const display = resizeCell(value, width);
-    return display + " ".repeat(Math.max(0, width - displayWidth(display)));
-  }).join("\t"));
-  return `${output.join("\n")}\n\n${result.warnings.join("")}`;
-}
-
-function dependencyStatus(chartPath: string, chart: HelmChart, dependency: ChartDependency): ChartDependencyStatus {
-  const archiveNames = chartArchiveNames(chart, dependency.name);
-  let archiveName: string | undefined;
-  if (archiveNames.length > 1) {
-    const strictMatches = archiveNames.filter((name) => isStrictSemVerV2(archiveVersion(name, dependency.name)));
-    if (strictMatches.length > 1) return "too many matches";
-    if (strictMatches.length === 1) archiveName = strictMatches[0];
-  } else if (archiveNames.length === 1) {
-    archiveName = archiveNames[0];
-  }
-
-  if (archiveName !== undefined) {
-    const archiveSuffix = path.join("charts", archiveName);
-    const archiveChart = chart.dependencies.find((child) => child.path.split(path.sep).slice(-2).join(path.sep) === archiveSuffix);
-    if (!archiveChart) {
-      const archivePath = path.join(chartPath, "charts", archiveName);
-      return archivePath.endsWith(".tgz") ? "corrupt" : "missing";
-    }
-    return dependencyChartStatus(archiveChart, dependency, "ok");
-  }
-
-  const unpackedChart = chart.dependencies.find((child) =>
-    !isArchiveDependency(chart, child) && child.metadata.name === dependency.name,
+  const table = formatTable(
+    [["NAME", "VERSION", "REPOSITORY", "STATUS"], ...result.rows.map(({ name, version, repository, status }) => [name, version, repository, status])],
+    { maxColumnWidth },
   );
-  if (!unpackedChart) return "missing";
-  return dependencyChartStatus(unpackedChart, dependency, "unpacked");
+  return `${table}\n${result.warnings.join("")}`;
 }
 
-function isArchiveDependency(chart: HelmChart, dependency: HelmChart): boolean {
-  const name = path.basename(dependency.path);
-  return name.endsWith(".tgz") && chart.raw.has(`charts/${name}`);
-}
-
-function dependencyChartStatus(
-  actual: HelmChart,
-  declaration: ChartDependency,
-  success: "ok" | "unpacked",
-): ChartDependencyStatus {
-  if (actual.metadata.name !== declaration.name) return "misnamed";
-  if (actual.metadata.version === declaration.version) return success;
-  if (semver.validRange(declaration.version) === null || parseHelmVersion(actual.metadata.version) === undefined) {
-    return "invalid version";
+async function listFiles(directory: string): Promise<readonly string[]> {
+  try {
+    return (await readdir(directory)).sort(compareUtf8);
+  } catch {
+    // Go's filepath.Glob finds nothing in a directory that it cannot read.
+    return [];
   }
-  const actualVersion = parseHelmVersion(actual.metadata.version);
-  if (actualVersion === undefined) return "invalid version";
-  return semver.satisfies(actualVersion, declaration.version) ? success : "wrong version";
 }
 
-function chartArchiveNames(chart: HelmChart, dependencyName: string): string[] {
-  const prefix = `charts/${dependencyName}-`;
-  return [...chart.raw.keys()]
-    .filter((name) => name.startsWith(prefix) && !name.slice("charts/".length).includes("/") && name.endsWith(".tgz"))
-    .map((name) => name.slice("charts/".length))
-    .sort(compareUtf8);
-}
-
-function archiveVersion(archiveName: string, dependencyName: string): string {
-  return archiveName.slice(dependencyName.length + 1, -".tgz".length);
-}
-
-async function findUndeclaredChartWarnings(
-  chartPath: string,
+async function getStatus(
+  dependency: ChartDependency,
   chart: HelmChart,
-  declarations: readonly ChartDependency[],
-): Promise<string[]> {
-  const rootStats = await stat(chartPath);
-  if (!rootStats.isDirectory()) return [];
-
-  const candidates = new Map<string, "directory" | "archive">();
-  for (const name of chart.raw.keys()) {
-    if (!name.startsWith("charts/")) continue;
-    const childPath = name.slice("charts/".length);
-    const slash = childPath.indexOf("/");
-    if (slash >= 0) candidates.set(childPath.slice(0, slash), "directory");
-    else if (childPath.endsWith(".tgz")) candidates.set(childPath, "archive");
+  chartsDirectory: string,
+  fileNames: readonly string[],
+): Promise<ChartDependencyStatus> {
+  let archives: readonly string[];
+  try {
+    const pattern = `${dependency.name}-*.tgz`;
+    matchesGoPattern(pattern, "");
+    archives = fileNames.filter((fileName) => matchesGoPattern(pattern, fileName));
+  } catch {
+    return "bad pattern";
+  }
+  if (archives.length > 1) {
+    archives = archives.filter((fileName) => isStrictVersion(fileName.slice(0, -".tgz".length).replace(`${dependency.name}-`, "")));
+    if (archives.length > 1) return "too many matches";
+  }
+  if (archives[0] !== undefined) {
+    const status = await getArchiveStatus(joinFilePath(chartsDirectory, archives[0]), dependency);
+    if (status !== undefined) return status;
   }
 
-  const declaredNames = new Set(declarations.map((dependency) => dependency.name));
-  const warnings: string[] = [];
-  for (const [name, kind] of [...candidates].sort(([left], [right]) => compareUtf8(left, right))) {
-    const childPath = path.join(chart.path, "charts", name);
-    const displayPath = path.join(chartPath, "charts", name);
-    let childChart: HelmChart | undefined;
-    try {
-      const entryStats = await lstat(childPath);
-      if (kind === "directory" && !entryStats.isDirectory() || kind === "archive" && !entryStats.isFile()) continue;
-      childChart = chart.dependencies.find((dependency) => dependency.path === childPath);
-      if (!childChart) childChart = await loadChart(childPath);
-    } catch {
-      warnings.push(`WARNING: ${JSON.stringify(displayPath)} is not a chart.\n`);
-      continue;
-    }
-    if (!declaredNames.has(childChart.metadata.name)) warnings.push(`WARNING: ${JSON.stringify(displayPath)} is not in Chart.yaml.\n`);
+  const child = [...chart.dependencies].reverse().find(({ metadata }) => metadata.name === dependency.name);
+  return child ? compareVersion(child, dependency) ?? "unpacked" : "missing";
+}
+
+/** Returns undefined for a broken link, which Helm ignores. */
+async function getArchiveStatus(filePath: string, dependency: ChartDependency): Promise<ChartDependencyStatus | undefined> {
+  try {
+    await stat(filePath);
+  } catch {
+    return undefined;
   }
-  return warnings;
+  let chart: HelmChart;
+  try {
+    chart = await loadChart(filePath, { anyApiVersion: true });
+  } catch {
+    return "corrupt";
+  }
+  return chart.metadata.name === dependency.name ? compareVersion(chart, dependency) ?? "ok" : "misnamed";
 }
 
-function displayWidth(value: string): number {
-  return Array.from(value).length;
+function compareVersion({ metadata }: HelmChart, dependency: ChartDependency): ChartDependencyStatus | undefined {
+  const wantedVersion = dependency.version;
+  if (metadata.version === wantedVersion) return undefined;
+  const version = tryParseVersion(metadata.version);
+  if (!version || !isValidConstraint(wantedVersion)) return "invalid version";
+  return satisfiesConstraint(version, parseConstraint(wantedVersion)) ? undefined : "wrong version";
 }
 
-function resizeCell(value: string, width: number): string {
-  if (displayWidth(value) <= width) return value;
-  const characters = Array.from(value);
-  const prefixWidth = Math.max(0, width - 3);
-  return `${characters.slice(0, prefixWidth).join("")}...`;
+/** Returns a warning about a file in the charts directory that Chart.yaml does not ask for. */
+async function checkFile(filePath: string, names: ReadonlySet<string>): Promise<string> {
+  try {
+    if (!(await stat(filePath)).isDirectory() && !filePath.endsWith(".tgz")) return "";
+  } catch (error) {
+    return `Warning: ${errorMessage(error)}\n`;
+  }
+  try {
+    const { metadata } = await loadChart(filePath, { anyApiVersion: true });
+    return names.has(metadata.name) ? "" : `WARNING: ${quoteGoString(filePath)} is not in Chart.yaml.\n`;
+  } catch {
+    return `WARNING: ${quoteGoString(filePath)} is not a chart.\n`;
+  }
 }

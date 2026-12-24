@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import "./isolated-home.js";
 import { loadChart } from "../src/chart.js";
 import { formatRenderedChart, renderChart, renderChartAsync, renderNameTemplate } from "../src/render.js";
 import { parseYamlDocument } from "../src/yaml.js";
@@ -262,7 +263,7 @@ test("null dependency overrides follow Helm's default-key coalescing", async () 
     await writeFile(path.join(childDirectory, "templates", "child.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: child\ndata:\n  value: {{ .Values.value | quote }}\n  hasValue: {{ hasKey .Values \"value\" | quote }}\n  values: {{ toJson .Values | quote }}\n");
 
     const withoutParentDefault = await loadChart(directory);
-    await assert.rejects(() => renderChart(withoutParentDefault, { values: { child: null } }), /type mismatch on chart dependency "child"/u);
+    await assert.rejects(() => renderChart(withoutParentDefault, { values: { child: null } }), { message: "type mismatch on child: %!t(<nil>)" });
 
     await writeFile(path.join(directory, "values.yaml"), "child:\n  enabled: true\n");
     const withParentDefault = await loadChart(directory);

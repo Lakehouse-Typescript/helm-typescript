@@ -1,0 +1,7 @@
+$ helm install rel web
+exit 1
+! level=ERROR msg="unable to retrieve resource list" GroupVersion=none.io/v1 error="the server could not find the requested resource"
+! level=ERROR msg="unable to get apiresource" groupVersionKind="none.io/v1, Kind=Foo" error="the server could not find the requested resource"
+! Error: INSTALLATION FAILED: template: web/templates/cm.yaml:5:14: executing "web/templates/cm.yaml" at <lookup "none.io/v1" "Foo" "" "">: error calling lookup: unable to get apiresource from unstructured: none.io/v1, Kind=Foo: the server could not find the requested resource
+
+objects

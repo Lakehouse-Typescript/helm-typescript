@@ -76,46 +76,12 @@ const unicode17LetterRanges = [
   [0x323b0, 0x33479],
 ] as const;
 
-const unicode17MarkRanges = [
-  [0x1acf, 0x1add],
-  [0x1ae0, 0x1aeb],
-  [0x10efa, 0x10efb],
-  [0x11b60, 0x11b67],
-  [0x1e6e3, 0x1e6e3],
-  [0x1e6e6, 0x1e6e6],
-  [0x1e6ee, 0x1e6ef],
-  [0x1e6f5, 0x1e6f5],
-] as const;
-
 const unicode17NumberRanges = [
   [0x11de0, 0x11de9],
   [0x16ff4, 0x16ff6],
 ] as const;
 
 const unicode17PunctuationRanges = [[0x10ed0, 0x10ed0]] as const;
-const unicode17SymbolRanges = [
-  [0x20c1, 0x20c1],
-  [0x2b96, 0x2b96],
-  [0xfbc3, 0xfbd2],
-  [0xfd90, 0xfd91],
-  [0xfdc8, 0xfdce],
-  [0x10ed1, 0x10ed8],
-  [0x1ccfa, 0x1ccfc],
-  [0x1ceba, 0x1ced0],
-  [0x1cee0, 0x1cef0],
-  [0x1f6d8, 0x1f6d8],
-  [0x1f777, 0x1f77a],
-  [0x1f8d0, 0x1f8d8],
-  [0x1fa54, 0x1fa57],
-  [0x1fa8a, 0x1fa8a],
-  [0x1fa8e, 0x1fa8e],
-  [0x1fac8, 0x1fac8],
-  [0x1facd, 0x1facd],
-  [0x1faea, 0x1faea],
-  [0x1faef, 0x1faef],
-  [0x1fbfa, 0x1fbfa],
-] as const;
-
 const unicode17UppercaseRanges = [
   [0xa7ce, 0xa7ce],
   [0xa7d2, 0xa7d2],
@@ -132,10 +98,8 @@ const unicode17DecimalRanges = [[0x11de0, 0x11de9]] as const;
 
 const unicode17NewLowercasePattern = /[\uA7CE\uA7D2\uA7D4\u{16EA0}-\u{16EB8}]/gu;
 const unicode17LetterPattern = /\p{L}/u;
-const unicode17MarkPattern = /\p{M}/u;
 const unicode17NumberPattern = /\p{N}/u;
 const unicode17PunctuationPattern = /\p{P}/u;
-const unicode17SymbolPattern = /\p{S}/u;
 const unicode17UppercasePattern = /\p{Lu}/u;
 const unicode17LowercasePattern = /\p{Ll}/u;
 const unicode17TitlecasePattern = /\p{Lt}/u;
@@ -190,20 +154,12 @@ export function isGoUnicode17Letter(character: string): boolean {
   return matchesUnicode17Property(character, unicode17LetterPattern, unicode17LetterRanges);
 }
 
-export function isGoUnicode17Mark(character: string): boolean {
-  return matchesUnicode17Property(character, unicode17MarkPattern, unicode17MarkRanges);
-}
-
 export function isGoUnicode17Number(character: string): boolean {
   return matchesUnicode17Property(character, unicode17NumberPattern, unicode17NumberRanges);
 }
 
 export function isGoUnicode17Punctuation(character: string): boolean {
   return matchesUnicode17Property(character, unicode17PunctuationPattern, unicode17PunctuationRanges);
-}
-
-export function isGoUnicode17Symbol(character: string): boolean {
-  return matchesUnicode17Property(character, unicode17SymbolPattern, unicode17SymbolRanges);
 }
 
 export function isGoUnicode17Uppercase(character: string): boolean {

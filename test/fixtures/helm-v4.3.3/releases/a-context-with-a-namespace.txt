@@ -1,0 +1,42 @@
+$ helm install rel web --create-namespace --kube-context preview
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: preview
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> GET /api/v1/namespaces/preview/configmaps/one -> 404
+> PATCH /api/v1/namespaces/preview?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"Namespace","metadata":{"labels":{"name":"preview"},"name":"preview"}} -> 201
+> POST /api/v1/namespaces/preview/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"preview","version":1},"type":"helm.sh/release.v1"} -> 201
+> PATCH /api/v1/namespaces/preview/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"preview"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"preview"}} -> 201
+> PUT /api/v1/namespaces/preview/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"preview","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm list
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS	CHART	APP VERSION
+
+$ helm list --kube-context preview
+exit 0
+  NAME	NAMESPACE	REVISION	UPDATED	STATUS  	CHART    	APP VERSION
+  rel 	preview  	1       	TIME	deployed	web-1.2.3	9          
+
+$ helm status rel --kube-context preview -n default
+exit 1
+! Error: release: not found
+
+$ helm template web --kube-context preview
+exit 0
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '1'}
+
+objects
+{"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"preview"},"generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managers":["helm Apply"],"name":"one","namespace":"preview"}}
+{"apiVersion":"v1","kind":"Namespace","metadata":{"generation":1,"labels":{"name":"preview"},"managers":["helm Apply"],"name":"preview"}}
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":2,"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"managers":["Helm Update"],"name":"sh.helm.release.v1.rel.v1","namespace":"preview"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"preview","version":1},"type":"helm.sh/release.v1"}

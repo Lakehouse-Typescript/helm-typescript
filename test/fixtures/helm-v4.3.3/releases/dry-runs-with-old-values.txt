@@ -1,0 +1,135 @@
+$ helm install rel web --dry-run=1
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: pending-install
+  REVISION: 1
+  DESCRIPTION: Dry run complete
+  TEST SUITE: None
+  HOOKS:
+  MANIFEST:
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '1'}
+  
+  
+! level=WARN msg="boolean '--dry-run=1' flag is deprecated and must be replaced with '--dry-run=client'"
+
+$ helm install rel web --dry-run=true
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: pending-install
+  REVISION: 1
+  DESCRIPTION: Dry run complete
+  TEST SUITE: None
+  HOOKS:
+  MANIFEST:
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '1'}
+  
+  
+! level=WARN msg="boolean '--dry-run=true' flag is deprecated and must be replaced with '--dry-run=client'"
+
+$ helm install rel web --dry-run=none
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm install rel web --dry-run=maybe
+exit 1
+! Error: invalid dry-run value ("maybe"). Must be "none", "server", or "client"
+
+$ helm upgrade rel web -i --dry-run=t
+exit 0
+  Release "rel" has been upgraded. Happy Helming!
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: pending-upgrade
+  REVISION: 2
+  DESCRIPTION: Dry run complete
+  TEST SUITE: None
+  HOOKS:
+  MANIFEST:
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '1'}
+  
+  
+! level=WARN msg="boolean '--dry-run=t' flag is deprecated and must be replaced with '--dry-run=client'"
+
+$ helm upgrade rel web --dry-run
+exit 0
+  Release "rel" has been upgraded. Happy Helming!
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: pending-upgrade
+  REVISION: 2
+  DESCRIPTION: Dry run complete
+  TEST SUITE: None
+  HOOKS:
+  MANIFEST:
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '1'}
+  
+  
+! level=WARN msg="--dry-run is deprecated and should be replaced with '--dry-run=client'"
+
+$ helm rollback rel --dry-run=f
+exit 1
+! level=WARN msg="boolean '--dry-run=f' flag is deprecated and must be replaced with '--dry-run=none'"
+! Error: release has no 0 version
+
+$ helm template web --dry-run=true
+exit 0
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '1'}
+! level=WARN msg="boolean '--dry-run=true' flag is deprecated and must be replaced with '--dry-run=client'"
+
+$ helm template web --dry-run=false
+exit 1
+! Error: invalid dry-run value ("false"). Must be "server" or "client"
+
+$ helm template web --dry-run=none
+exit 1
+! Error: invalid dry-run value ("none"). Must be "server" or "client"
+
+objects
+{"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managers":["helm Apply"],"name":"one","namespace":"default"}}
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":2,"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"managers":["Helm Update"],"name":"sh.helm.release.v1.rel.v1","namespace":"default"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"}

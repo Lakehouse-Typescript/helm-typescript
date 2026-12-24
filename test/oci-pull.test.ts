@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./isolated-home.js";
 import { pullChart } from "../src/pull.js";
 import { packageChart } from "../src/package.js";
 import { buildChartDependencies, updateChartDependencies } from "../src/dependency-management.js";
@@ -36,7 +37,7 @@ test("OCI registry rejects responses above its size limit cleanly", async () => 
         registryConfig: config.registryConfig,
         plainHttp: true,
       }),
-      /response body exceeds the maximum size of 10485760 bytes/u,
+      /exceeds maximum allowed size of 4194304 bytes/u,
     );
   } finally {
     await close(server);
@@ -57,7 +58,7 @@ test("OCI registry request timeouts reject cleanly", async () => {
         plainHttp: true,
         timeoutMs: 25,
       }),
-      /request timed out after 25ms/u,
+      /context deadline exceeded \(Client\.Timeout exceeded while awaiting headers\)/u,
     );
   } finally {
     await close(server);
@@ -201,6 +202,17 @@ test("dependency update and build resolve OCI chart versions and verify provenan
 
     let output = "";
     const keyringPath = path.join(fixtureDirectory, "helm-test-key.pub");
+    const expectedOutput = `Saving 1 charts
+Downloading hashtest from repo oci://${registry.authority}/charts
+Pulled: ${registry.reference}
+Digest: ${registry.manifestDigest}
+Pulled: ${registry.reference}
+Digest: ${registry.manifestDigest}
+Signed by: Helm Testing (This key should only be used for testing. DO NOT TRUST.) <helm-testing@helm.sh>
+Using Key With Fingerprint: 5E615389B53CA37F0EE60BD3843BBF981FC18762
+Chart Hash Verified: sha256:c6841b3a895f1444a6738b5d04564a57e860ce42f8519c3be807fb6d9bee7888
+Deleting outdated charts
+`;
     await updateChartDependencies(chartPath, {
       registryConfig: config.registryConfig,
       plainHttp: true,
@@ -208,7 +220,7 @@ test("dependency update and build resolve OCI chart versions and verify provenan
       keyringPath,
       onMessage: (message) => output += message,
     });
-    assert.equal(output, `Saving 1 charts\nDownloading hashtest from repo oci://${registry.authority}/charts\nDeleting outdated charts\n`);
+    assert.equal(output, expectedOutput);
     const lock = parseYamlDocument(await readFile(path.join(chartPath, "Chart.lock"), "utf8"), "Chart.lock") as {
       dependencies: readonly { readonly name: string; readonly repository: string; readonly version: string }[];
     };
@@ -230,7 +242,7 @@ test("dependency update and build resolve OCI chart versions and verify provenan
       keyringPath,
       onMessage: (message) => output += message,
     });
-    assert.equal(output, `Saving 1 charts\nDownloading hashtest from repo oci://${registry.authority}/charts\nDeleting outdated charts\n`);
+    assert.equal(output, expectedOutput);
     assert.deepEqual(await readFile(archivePath), chartArchive);
 
     const cliChartPath = path.join(root, "cli-parent");
@@ -384,7 +396,7 @@ test("pull validates OCI manifests and referenced blob digests", async () => {
         registryConfig: config.registryConfig,
         plainHttp: true,
       }),
-      /blob digest mismatch/u,
+      { message: 'failed to perform "Push" on destination: mismatched digest' },
     );
     });
   } finally {
@@ -470,7 +482,7 @@ test("pull preserves SemVer build metadata in archive names and normalizes OCI t
         destination,
         registryConfig: options.registryConfig,
         plainHttp: true,
-      }), /invalid OCI tag/u);
+      }), /invalid reference: invalid tag "1\.2\.3\+build"/u);
     });
   } finally {
     await close(registry.server);

@@ -1,0 +1,5 @@
+$ helm install rel web --wait=nope
+exit 1
+! Error: invalid argument "nope" for "--wait" flag: invalid wait input "nope". Valid inputs are watcher, hookOnly, and legacy
+
+objects

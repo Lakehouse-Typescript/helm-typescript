@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import test from "node:test";
 import bcrypt from "bcryptjs";
-import { formatTemplateExecutionError, TemplateEngine, TemplateExecutionError, TemplateParseError } from "../src/template-engine.js";
+import { createFiles } from "../src/chart-context.js";
+import { TemplateEngine, TemplateExecutionError, TemplateParseError } from "../src/template-engine.js";
 
 test("renders Go-style variable lookup, branches, ranges, functions, and named templates", () => {
   const engine = new TemplateEngine();
@@ -48,7 +49,7 @@ test("reports nil string arguments at the Helm template function call site", () 
   assert.throws(() => engine.render(templateName, { Values: {} }), (error: unknown) => {
     assert.ok(error instanceof TemplateExecutionError);
     assert.equal(
-      formatTemplateExecutionError(error),
+      error.message,
       `${templateName}:7:38\n  executing "${templateName}" at <b64enc>:\n    invalid value; expected string`,
     );
     return true;
@@ -56,38 +57,23 @@ test("reports nil string arguments at the Helm template function call site", () 
 });
 
 test("formats recursive include guard errors with Helm's chained trace", () => {
-  const error = new TemplateExecutionError(
-    "cycle-b",
-    1,
-    24,
-    'include "cycleA" .',
-    "rendering template has a nested reference name: cycleA: unable to execute template",
-    undefined,
-    "include",
-    undefined,
-    "cycleB",
-  );
-  error.addOuterTemplateFrame({
-    templateName: "cycle-a",
-    executionName: "cycleA",
-    line: 1,
-    column: 24,
-    operation: 'include "cycleB" .',
-    functionName: "include",
+  const engine = new TemplateEngine();
+  engine.add("base", '{{ include "cycleA" . }}');
+  engine.add("cycle-a", '{{ define "cycleA" }}{{ include "cycleB" . }}{{ end }}');
+  engine.add("cycle-b", '{{ define "cycleB" }}{{ include "cycleA" . }}{{ end }}');
+  assert.throws(() => engine.render("base", {}), (error: unknown) => {
+    assert.ok(error instanceof TemplateExecutionError);
+    const { templateName, line, column, operation, detail } = error;
+    assert.deepEqual({ templateName, line, column, operation, detail }, {
+      templateName: "cycle-b",
+      line: 1,
+      column: 24,
+      operation: 'include "cycleA" .',
+      detail: "rendering template has a nested reference name: cycleA: unable to execute template",
+    });
+    assert.ok(error.message.startsWith('template: base:1:3: executing "base" at <include "cycleA" .>: error calling include: template: cycle-a:1:24: executing "cycleA" at'));
+    return true;
   });
-  error.addOuterTemplateFrame({
-    templateName: "base",
-    executionName: "base",
-    line: 1,
-    column: 3,
-    operation: 'include "cycleA" .',
-    functionName: "include",
-  });
-
-  assert.equal(
-    formatTemplateExecutionError(error),
-    'template: base:1:3: executing "base" at <include "cycleA" .>: error calling include: template: cycle-a:1:24: executing "cycleA" at <include "cycleB" .>: error calling include: template: cycle-b:1:24: executing "cycleB" at <include "cycleA" .>: error calling include: rendering template has a nested reference name: cycleA: unable to execute template',
-  );
 });
 
 test("ranges over integers with Go-compatible types and rejects unsupported values", async () => {
@@ -179,7 +165,7 @@ test("formats printf with Go verbs, flags, precision, indexing, and argument dia
   engine.add("printf-composites-and-runes", '{{ printf "%8v|%s|%q|%#v" (list "a" 1 true) (list "a" 1 true) (list "a" 1 true) (list "a" 1 true) }}|{{ printf "%s|%q|%#v|%08x|%#08x" .Values.bytes .Values.bytes .Values.bytes .Values.bytes .Values.bytes }}|{{ printf "%q|%c|%#U|%U|%.4s" -7 -7 65 -7 7 }}');
   assert.equal(
     engine.render("printf-composites-and-runes", { Values: { bytes: Buffer.from([0, 1, 15, 255]) } }),
-    '[       a        1     true]|[a %!s(int=1) %!s(bool=true)]|["a" \'\\x01\' %!q(bool=true)]|[]interface {}{"a", 1, true}|\u0000\u0001\u000f�|"\\x00\\x01\\x0f\\xff"|[]byte{0x0, 0x1, 0xf, 0xff}|00010fff|0x00010fff|\'�\'|�|U+0041 \'A\'|U+FFFFFFFFFFFFFFF9|%!s(int=0007)',
+    '[       a        1     true]|[a %!s(int=1) %!s(bool=true)]|["a" \'\\x01\' %!q(bool=true)]|[]interface {}{"a", 1, true}|\u0000\u0001\u000f\udcff|"\\x00\\x01\\x0f\\xff"|[]byte{0x0, 0x1, 0xf, 0xff}|00010fff|0x00010fff|\'�\'|�|U+0041 \'A\'|U+FFFFFFFFFFFFFFF9|%!s(int=0007)',
   );
 
   engine.add("printf-map-unicode-order", '{{ printf "%v|%#v" .Values.mapping .Values.mapping }}');
@@ -197,8 +183,10 @@ test("indexes strings and byte slices with Go uint8 semantics", () => {
     "uint8:98:0x62:98|uint8:195:0xc3|uint8:169|98|98|equal",
   );
 
-  engine.add("index-array", '{{ index (list "first" "second") 1 }}|{{ index .Values.mapping "key" }}|{{ index .Values.map 1 }}');
-  assert.equal(engine.render("index-array", { Values: { mapping: { key: "value" }, map: new Map([[1, "number-key"]]) } }), "second|value|number-key");
+  engine.add("index-array", '{{ index (list "first" "second") 1 }}|{{ index .Values.mapping "key" }}');
+  assert.equal(engine.render("index-array", { Values: { mapping: { key: "value" } } }), "second|value");
+  engine.add("index-map-integer", "{{ index .Values.mapping 1 }}");
+  assert.throws(() => engine.render("index-map-integer", { Values: { mapping: { key: "value" } } }), /value has type int; should be string/u);
 
   engine.add("index-float", '{{ index "abc" 1.0 }}');
   assert.throws(() => engine.render("index-float", {}), /cannot index slice\/array with type float64/u);
@@ -321,9 +309,9 @@ test("enforces Sprig string and integer argument types", () => {
   engine.add("round-integral-constant", "{{ round 1.25 1.0 0.4 }}");
   assert.equal(engine.render("round-integral-constant", {}), "1.3");
   engine.add("round-float-precision", "{{ round 1.25 (float64 1) }}");
-  assert.throws(() => engine.render("round-float-precision", {}), /expected integer; found 1/u);
+  assert.throws(() => engine.render("round-float-precision", {}), /wrong type for value; expected int; got float64/u);
   engine.add("round-string-threshold", '{{ round 1.25 1 "0.4" }}');
-  assert.throws(() => engine.render("round-string-threshold", {}), /expected float64; found "0.4"/u);
+  assert.throws(() => engine.render("round-string-threshold", {}), /expected float; found "0.4"/u);
   engine.add("nospace-numeric-argument", "{{ nospace 65 }}");
   assert.throws(() => engine.render("nospace-numeric-argument", {}), /expected string; found 65/u);
   engine.add("shuffle-numeric-argument", "{{ shuffle 65 }}");
@@ -378,9 +366,9 @@ test("keeps Go integer overflow timing for numeric constants", () => {
   engine.add("unexecuted-overflow", "{{ if false }}{{ 9223372036854775808 }}{{ end }}ok");
   assert.equal(engine.render("unexecuted-overflow", {}), "ok");
 
-  assert.throws(() => engine.add("integer-parse-overflow", "{{ 18446744073709551616 }}"), /integer overflow/u);
-  assert.throws(() => engine.add("bad-number", "{{ 1__2 }}"), /illegal number syntax/u);
-  assert.throws(() => engine.add("bad-rune", "{{ 'ab' }}"), /illegal rune literal/u);
+  assert.throws(() => engine.add("integer-parse-overflow", "{{ 18446744073709551616 }}"), /parse error at \(integer-parse-overflow:1\): "18446744073709551616"$/u);
+  assert.throws(() => engine.add("bad-number", "{{ 1__2 }}"), /parse error at \(bad-number:1\): "1__2"$/u);
+  assert.throws(() => engine.add("bad-rune", "{{ 'ab' }}"), /parse error at \(bad-rune:1\): 'ab'$/u);
   assert.throws(() => engine.add("bad-string-escape", '{{ "\\400" }}'), /invalid syntax/u);
 });
 
@@ -474,10 +462,10 @@ test("matches Helm include recursion handling for repeated and recursive templat
       error.detail === "rendering template has a nested reference name: cycleA: unable to execute template",
   );
 
-  const deepTemplate = new TemplateEngine({ maxRecursion: 5_000 });
+  const deepTemplate = new TemplateEngine();
   deepTemplate.add("entry", '{{ template "loop" . }}');
   deepTemplate.add("loop", '{{ define "loop" }}{{ template "loop" . }}{{ end }}');
-  assert.throws(() => deepTemplate.render("entry", {}), /template recursion limit exceeded/u);
+  assert.throws(() => deepTemplate.render("entry", {}), /exceeded maximum template depth \(100000\)/u);
 });
 
 test("supports with scope, else-if and else-with branches, pipelines, and strict missing keys", () => {
@@ -564,7 +552,7 @@ test("rejects template syntax that Helm rejects during parsing", () => {
 test("requires printf format strings like Go templates", () => {
   const engine = new TemplateEngine();
   engine.add("invalid-printf-format", "{{ 1 | printf }}");
-  assert.throws(() => engine.render("invalid-printf-format", {}), /expected string; found 1/u);
+  assert.throws(() => engine.render("invalid-printf-format", {}), /wrong type for value; expected string; got int/u);
 });
 
 test("accepts trailing template pipes like Helm", () => {
@@ -654,7 +642,7 @@ test("calls function-valued template data synchronously and asynchronously", asy
   );
 
   engine.add("invalid-call", '{{ call "value" }}');
-  assert.throws(() => engine.render("invalid-call", {}), /cannot call a value of type string/u);
+  assert.throws(() => engine.render("invalid-call", {}), /non-function "value" of type string/u);
 });
 
 test("evaluates parenthesized expressions, file methods, and tpl", () => {
@@ -664,11 +652,7 @@ test("evaluates parenthesized expressions, file methods, and tpl", () => {
   const rendered = engine.render("methods", {
     Values: { items: [{ name: "first" }], dynamic: "{{ .Release.Name | upper }}" },
     Release: { Name: "sample" },
-    Files: {
-      __templateMethods: {
-        Get: (args: unknown[]) => args[0] === "config.txt" ? "loaded" : "",
-      },
-    },
+    Files: createFiles([["config.txt", Buffer.from("loaded")]]),
   });
 
   assert.equal(rendered, "first loaded SAMPLE");
@@ -692,7 +676,7 @@ test("renders empty range branches and stops invalid functions", () => {
   assert.equal(engine.render("empty", { Values: { items: [] } }), "none");
 
   engine.add("invalid", "{{ unknownFunction . }}");
-  assert.throws(() => engine.render("invalid", {}), /not defined/);
+  assert.throws(() => engine.render("invalid", {}), /"unknownFunction" is not a defined function/u);
 });
 
 test("serializes template YAML with Helm key ordering and sequence indentation", () => {
@@ -765,7 +749,7 @@ test("matches Sprig list-helper type and nil errors", () => {
     engine.add("invalid-list", `{{ ${expression} }}`);
     assert.throws(() => engine.render("invalid-list", {}), (error: unknown) => {
       assert.ok(error instanceof TemplateExecutionError);
-      assert.ok(formatTemplateExecutionError(error).includes(message));
+      assert.ok(error.message.includes(message));
       return true;
     }, expression);
   }
@@ -788,7 +772,7 @@ test("matches Sprig merge mutation, zero-value, and nested-map behavior", () => 
     ["mustMergeOverwrite", true],
   ] as const) {
     const engine = new TemplateEngine();
-    engine.add("merge", `{{- $_ := ${functionName} .Values.destination .Values.source -}}{{- $_ := set .Values.destination.fromSource "mutated" true -}}done`);
+    engine.add("merge", `{{- $_ := ${functionName} .Values.destination .Values.source -}}{{- $_ := set .Values.destination.fromSource "mutated" true -}}{{ toJson .Values }}`);
     const destination = {
       nested: { kept: "destination" },
       emptyString: "",
@@ -811,8 +795,10 @@ test("matches Sprig merge mutation, zero-value, and nested-map behavior", () => 
       fromSource: { original: true },
     };
 
-    assert.equal(engine.render("merge", { Values: { destination, source } }), "done", functionName);
-    assert.deepEqual(destination, {
+    const original = structuredClone({ destination, source });
+    const result = JSON.parse(engine.render("merge", { Values: { destination, source } })) as typeof original;
+    assert.deepEqual({ destination, source }, original, "templates change a copy of the data");
+    assert.deepEqual(result.destination, {
       nested: overwrite ? { kept: "source", added: "source" } : { kept: "destination", added: "source" },
       emptyString: "source",
       falseValue: true,
@@ -823,8 +809,8 @@ test("matches Sprig merge mutation, zero-value, and nested-map behavior", () => 
       keep: overwrite ? "source" : "destination",
       fromSource: { original: true, mutated: true },
     }, functionName);
-    assert.deepEqual(source.fromSource, { original: true, mutated: true }, functionName);
-    assert.deepEqual(source.nested, { kept: "source", added: "source" }, functionName);
+    assert.deepEqual(result.source.fromSource, { original: true, mutated: true }, functionName);
+    assert.deepEqual(result.source.nested, { kept: "source", added: "source" }, functionName);
   }
 });
 
@@ -887,8 +873,8 @@ test("checks Go and Sprig function arity before evaluating arguments", () => {
   assert.throws(() => engine.render("eq-missing-comparison", {}), /missing argument for comparison/u);
   engine.add("printf-missing-format", "{{ printf }}");
   assert.throws(() => engine.render("printf-missing-format", {}), /wrong number of args for printf: want at least 1 got 0/u);
-  engine.add("index-missing-key", "{{ index (list 1) }}");
-  assert.throws(() => engine.render("index-missing-key", {}), /wrong number of args for index: want at least 2 got 1/u);
+  engine.add("index-without-key", "{{ index (list 1) }}");
+  assert.equal(engine.render("index-without-key", {}), "[1]");
   engine.add("trim-extra-argument", '{{ trim "value" "ignored" }}');
   assert.throws(() => engine.render("trim-extra-argument", {}), /wrong number of args for trim: want 1 got 2/u);
   engine.add("round-missing-precision", "{{ round 1.25 }}");
@@ -965,11 +951,11 @@ test("matches Helm TOML helpers for nested tables, sorted keys, and parse errors
   assert.equal(engine.render("toml-parsed", { Values: { doc: `hello = "world"\n\n[table]\nkeyInTable = "value"\n\n[[tableArray]]\nkey = "one"\n\n[[tableArray]]\nkey = "two"\n` } }), "world|value|2");
 
   engine.add("toml-parse-error", `{{ (fromToml "one").Error }}`);
-  assert.match(engine.render("toml-parse-error", {}), /TOML/u);
+  assert.match(engine.render("toml-parse-error", {}), /^toml: line 1: /u);
   engine.add("toml-serialize-error", `{{ toToml (list 1 2) }}`);
-  assert.match(engine.render("toml-serialize-error", {}), /stringify can only be called with an object/u);
-  engine.add("toml-must-serialize-error", `{{ mustToToml (list 1 2) }}`);
-  assert.throws(() => engine.render("toml-must-serialize-error", {}), /stringify can only be called with an object/u);
+  assert.equal(engine.render("toml-serialize-error", {}), "[1, 2]");
+  engine.add("toml-must-serialize-error", `{{ mustToToml (list (dict "a" 1)) }}`);
+  assert.throws(() => engine.render("toml-must-serialize-error", {}), /toml: top-level values must be Go maps or structs/u);
 });
 
 test("parses and formats Go time layouts with zones and zero-time fallbacks", () => {
@@ -987,12 +973,12 @@ test("parses and formats Go time layouts with zones and zero-time fallbacks", ()
   assert.equal(engine.render("go-date-modify-fraction", {}), "12:30:45.123956789");
 
   engine.add("invalid-date-offset", `{{ mustToDate "2006-01-02T15:04:05Z07:00" "2020-02-01T12:30:45+9960" }}`);
-  assert.throws(() => engine.render("invalid-date-offset", {}), /cannot parse date/);
+  assert.throws(() => engine.render("invalid-date-offset", {}), /cannot parse "\+9960" as "Z07:00"$/u);
   engine.add("misformatted-date-offset", `{{ mustToDate "2006-01-02T15:04:05Z07:00" "2020-02-01T12:30:45+0530" }}`);
-  assert.throws(() => engine.render("misformatted-date-offset", {}), /cannot parse date/);
+  assert.throws(() => engine.render("misformatted-date-offset", {}), /cannot parse "\+0530" as "Z07:00"$/u);
 
   engine.add("invalid-must-date", `{{ mustToDate "2006-01-02" "invalid" }}`);
-  assert.throws(() => engine.render("invalid-must-date", {}), /cannot parse date/);
+  assert.throws(() => engine.render("invalid-must-date", {}), /parsing time "invalid" as "2006-01-02": cannot parse "invalid" as "2006"$/u);
 });
 
 test("supports Sprig password, random-byte, AES, and custom certificate helpers", () => {
@@ -1078,12 +1064,12 @@ test("matches Helm JSON escaping and map-independent deep equality", () => {
   assert.equal(engine.render("json", { Values: { text: "<&>" } }), `"\\u003c\\u0026\\u003e"|"<&>"|{"ok":true}|map[a:1 b:2]`);
 
   engine.add("invalid-json", `{{ first (fromJsonArray "not-json") }}`);
-  assert.match(engine.render("invalid-json", {}), /Unexpected token|not valid JSON/u);
+  assert.equal(engine.render("invalid-json", {}), "invalid character 'o' in literal null (expecting 'u')");
   engine.add("must-invalid-json", `{{ mustFromJson "not-json" }}`);
   assert.throws(() => engine.render("must-invalid-json", {}));
 
   engine.add("json-root-types", `{{ typeOf (fromJson "null") }}|{{ (fromJson "1").Error }}|{{ len (fromJsonArray "null") }}|{{ first (fromJsonArray "{}") }}`);
-  assert.equal(engine.render("json-root-types", {}), "<nil>|json: cannot unmarshal number into Go value of type map[string]interface {}|0|json: cannot unmarshal object into Go value of type []interface {}");
+  assert.equal(engine.render("json-root-types", {}), "map[string]interface {}|json: cannot unmarshal number into Go value of type map[string]interface {}|0|json: cannot unmarshal object into Go value of type []interface {}");
 });
 
 test("preserves prototype-shaped keys in template maps without polluting objects", () => {
@@ -1118,7 +1104,7 @@ test("preserves Helm YAML and JSON float64 types through template helpers", () =
   }), "float64|float64|float64|float64|float64:1|true|{\"decimal\":1.25,\"integer\":1}");
 
   engine.add("chunk-yaml-number", `{{ chunk (index (fromYaml .Values.yaml) "integer") (list "a" "b") }}`);
-  assert.throws(() => engine.render("chunk-yaml-number", { Values: { yaml: "integer: 1\n" } }), /expected integer; found 1/u);
+  assert.throws(() => engine.render("chunk-yaml-number", { Values: { yaml: "integer: 1\n" } }), /wrong type for value; expected int; got float64/u);
   engine.add("chunk-integer-constant", `{{ toJson (chunk 1.0 (list "a" "b")) }}`);
   assert.equal(engine.render("chunk-integer-constant", {}), "[[\"a\"],[\"b\"]]");
 });
@@ -1131,7 +1117,7 @@ test("preserves TOML int64 and float64 values with exact large integers", () => 
   }), "int64|float64|int64|1|1|{\"float\":1,\"integer\":1,\"large\":9223372036854775807}");
 
   engine.add("toml-int64-overflow", `{{ (fromToml .Values.doc).Error }}`);
-  assert.equal(engine.render("toml-int64-overflow", { Values: { doc: "value = 9223372036854775808\n" } }), "toml: line 1 (last key \"value\"): 9223372036854775808 is out of range for int64");
+  assert.equal(engine.render("toml-int64-overflow", { Values: { doc: "value = 9223372036854775808\n" } }), "toml: 9223372036854775808 is out of range for int64");
 });
 
 test("matches Go template numeric comparison type rules", () => {
@@ -1205,9 +1191,9 @@ test("matches Helm serializer behavior for cyclic template values", () => {
   }
 
   engine.add("cycle-toToml", cyclicTemplate("toToml"));
-  assert.match(engine.render("cycle-toToml", {}), /TOML cannot serialize a cyclic value of type map\[string\]interface \{\}/u);
+  assert.equal(engine.render("cycle-toToml", {}), "toml: cannot encode a value that contains itself");
   engine.add("cycle-mustToToml", cyclicTemplate("mustToToml"));
-  assert.throws(() => engine.render("cycle-mustToToml", {}), /TOML cannot serialize a cyclic value of type map\[string\]interface \{\}/u);
+  assert.throws(() => engine.render("cycle-mustToToml", {}), /toml: cannot encode a value that contains itself/u);
 
   engine.add("shared-json-value", '{{- $child := dict "name" "sample" -}}{{- $value := dict "first" $child "second" $child -}}{{ toJson $value }}');
   assert.equal(engine.render("shared-json-value", {}), '{"first":{"name":"sample"},"second":{"name":"sample"}}');

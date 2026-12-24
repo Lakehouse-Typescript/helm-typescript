@@ -1,17 +1,23 @@
-export async function runWithReleaseSignals<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+/** Runs an operation that stops when the process receives SIGINT or SIGTERM. A second signal ends the process. */
+export async function runWithReleaseSignals<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  onCancel: () => void = () => undefined,
+): Promise<T> {
   const controller = new AbortController();
-  const interrupt = (): void => controller.abort(new Error("release operation interrupted"));
+  const stopListening = (): void => {
+    process.removeListener("SIGINT", interrupt);
+    process.removeListener("SIGTERM", interrupt);
+  };
+  const interrupt = (): void => {
+    stopListening();
+    onCancel();
+    controller.abort(new Error("context canceled"));
+  };
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", interrupt);
   try {
     return await operation(controller.signal);
   } finally {
-    process.removeListener("SIGINT", interrupt);
-    process.removeListener("SIGTERM", interrupt);
+    stopListening();
   }
-}
-
-export function withoutReleaseSignal<T extends { readonly signal?: AbortSignal }>(options: T): Omit<T, "signal"> {
-  const { signal: _signal, ...remaining } = options;
-  return remaining;
 }

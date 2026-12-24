@@ -1,0 +1,11 @@
+{"cases":[
+{"input":{"seconds":2},"output":"2s"},
+{"input":{"seconds":-6},"output":"<invalid>"},
+{"input":{"seconds":897},"output":"14m"},
+{"input":{"seconds":12912},"output":"3h35m"},
+{"input":{"seconds":29531},"output":"8h"},
+{"input":{"seconds":180.2},"output":"3m"},
+{"input":{"seconds":515749},"output":"5d23h"},
+{"input":{"seconds":979198},"output":"11d"},
+{"input":{"seconds":625647914},"output":"19y"}
+]}

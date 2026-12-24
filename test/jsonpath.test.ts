@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import "./isolated-home.js";
 import { renderJsonPathTemplate, renderJsonPathTemplateBytes } from "../src/jsonpath.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
@@ -210,7 +211,7 @@ test("show values reports JSONPath parse errors and restricts the flag to values
 
     const wrongCommand = spawnSync(process.execPath, [cliPath, "show", "chart", directory, "--jsonpath={.key}"], { encoding: "utf8" });
     assert.equal(wrongCommand.status, 1);
-    assert.match(wrongCommand.stderr, /only available for show values/u);
+    assert.match(wrongCommand.stderr, /^Error: unknown flag: --jsonpath\n/u);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

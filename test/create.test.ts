@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import "./isolated-home.js";
 import { createChart } from "../src/create.js";
 import { loadChart } from "../src/chart.js";
 import { createHelmTarball } from "../src/package.js";
@@ -233,11 +234,11 @@ test("create validates names and reports destination failures", async () => {
 });
 
 test("create reports missing flag values like Helm", () => {
-  for (const flag of ["--starter", "-p", "--chart-api-version"]) {
+  for (const [flag, description] of [["--starter", "--starter"], ["-p", "'p' in -p"], ["--chart-api-version", "--chart-api-version"]] as const) {
     const result = spawnSync(process.execPath, [cliPath, "create", flag], { encoding: "utf8" });
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
-    assert.equal(result.stderr, `Error: flag needs an argument: ${flag}\n`);
+    assert.equal(result.stderr, `Error: flag needs an argument: ${description}\n`);
   }
 });
 

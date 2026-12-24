@@ -1,0 +1,67 @@
+$ helm install rel web --set-string text=text
+exit 1
+! Error: INSTALLATION FAILED: YAML parse error on web/templates/any.yaml: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal string into Go value of type util.SimpleHead
+
+$ helm install rel web --set-string text=kind: X
+exit 1
+! Error: INSTALLATION FAILED: unable to build kubernetes objects from release manifest: error validating "": error validating data: apiVersion not set
+
+$ helm install rel web --set-string text=apiVersion: v1
+kind: Nope
+metadata: {name: x}
+exit 1
+! Error: INSTALLATION FAILED: unable to build kubernetes objects from release manifest: resource mapping not found for name: "x" namespace: "" from "": no matches for kind "Nope" in version "v1"
+! ensure CRDs are installed first
+
+$ helm install rel web --set-string text=apiVersion: v1
+kind: ConfigMap
+metadata: {}
+exit 1
+! Error: INSTALLATION FAILED: unable to continue with install: could not get information about the resource ConfigMap "" in namespace "default": resource name may not be empty
+
+$ helm template web --set-string text=kind: X --validate
+exit 1
+! Flag --validate has been deprecated, use '--dry-run=server' instead
+! Error: unable to build kubernetes objects from release manifest: error validating "": error validating data: apiVersion not set
+
+$ helm install rel web --dry-run=client --set-string text=kind: X
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: pending-install
+  REVISION: 1
+  DESCRIPTION: Dry run complete
+  TEST SUITE: None
+  HOOKS:
+  MANIFEST:
+  ---
+  # Source: web/templates/any.yaml
+  kind: X
+  
+
+$ helm install rel web
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/any.yaml"],"values":{"text":""}},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":null,"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/any.yaml"],"values":{"text":""}},"info":{"description":"Install complete","status":"deployed"},"manifest":null,"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm upgrade rel web --set-string text=apiVersion: v1
+kind: Nope
+metadata: {name: x}
+exit 1
+! Error: UPGRADE FAILED: resource mapping not found for name: "x" namespace: "" from "": no matches for kind "Nope" in version "v1"
+! ensure CRDs are installed first
+
+$ helm upgrade rel web --set-string text=a: b: c
+exit 1
+! Error: UPGRADE FAILED: YAML parse error on web/templates/any.yaml: error converting YAML to JSON: yaml: mapping values are not allowed in this context
+
+objects
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":2,"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"managers":["Helm Update"],"name":"sh.helm.release.v1.rel.v1","namespace":"default"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/any.yaml"],"values":{"text":""}},"info":{"description":"Install complete","status":"deployed"},"manifest":null,"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"}

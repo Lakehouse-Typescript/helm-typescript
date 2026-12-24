@@ -1,0 +1,14 @@
+$ helm install rel web
+exit 1
+! Error: INSTALLATION FAILED: an error occurred while checking for chart dependencies. You may need to run 'helm dependency build' to fetch missing dependencies: found in Chart.yaml, but missing in charts/ directory: gone
+
+$ helm template web
+exit 1
+! Error: an error occurred while checking for chart dependencies. You may need to run 'helm dependency build' to fetch missing dependencies: found in Chart.yaml, but missing in charts/ directory: gone
+
+$ helm upgrade -i rel web
+exit 1
+  Release "rel" does not exist. Installing it now.
+! Error: an error occurred while checking for chart dependencies. You may need to run 'helm dependency build' to fetch missing dependencies: found in Chart.yaml, but missing in charts/ directory: gone
+
+objects

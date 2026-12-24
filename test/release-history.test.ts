@@ -41,7 +41,7 @@ test("history sorts revisions and keeps the newest max entries", async () => {
 });
 
 test("history validates names and reports missing releases", async () => {
-  await assert.rejects(listReleaseHistory({ releaseName: "" }, storage([])), /no name provided/u);
+  await assert.rejects(listReleaseHistory({ releaseName: "" }, storage([])), /release name is invalid: $/u);
   await assert.rejects(listReleaseHistory({ releaseName: "Bad_Name" }, storage([])), /release name is invalid: Bad_Name/u);
   await assert.rejects(listReleaseHistory({ releaseName: "missing" }, storage([])), /release: not found/u);
 });

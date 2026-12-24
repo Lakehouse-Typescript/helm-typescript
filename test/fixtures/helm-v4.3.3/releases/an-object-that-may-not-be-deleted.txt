@@ -1,0 +1,54 @@
+$ helm install rel web
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> GET /api/v1/namespaces/default/configmaps/two -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/one.yaml","templates/two.yaml"],"values":{"a":"1"}},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/one.yaml","# Source: web/templates/two.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/two?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"two","namespace":"default"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/one.yaml","templates/two.yaml"],"values":{"a":"1"}},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/one.yaml","# Source: web/templates/two.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm uninstall rel
+exit 1
+! Error: failed to delete release: rel
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/one.yaml","templates/two.yaml"],"values":{"a":"1"}},"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","status":"uninstalling"},"manifest":["# Source: web/templates/one.yaml","# Source: web/templates/two.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> GET /api/v1/namespaces/default/configmaps/two -> 200
+> DELETE /api/v1/namespaces/default/configmaps/one application/json {"propagationPolicy":"Background"} -> 403
+> DELETE /api/v1/namespaces/default/configmaps/two application/json {"propagationPolicy":"Background"} -> 200
+
+$ helm status rel
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: uninstalling
+  REVISION: 1
+  DESCRIPTION: Deletion in progress (or silently failed)
+  RESOURCES:
+  ==> v1/ConfigMap
+  NAME   DATA   AGE
+  one   1   5s
+  
+  
+  TEST SUITE: None
+> GET /api/v1/namespaces/default/configmaps/one?includeObject=Object -> 200
+> GET /api/v1/namespaces/default/configmaps/two?includeObject=Object -> 404
+
+$ helm uninstall rel --keep-history
+exit 1
+! Error: failed to delete release: rel
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/one.yaml","templates/two.yaml"],"values":{"a":"1"}},"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","status":"uninstalling"},"manifest":["# Source: web/templates/one.yaml","# Source: web/templates/two.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> GET /api/v1/namespaces/default/configmaps/two -> 404
+> DELETE /api/v1/namespaces/default/configmaps/one application/json {"propagationPolicy":"Background"} -> 403
+
+objects
+{"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managers":["helm Apply"],"name":"one","namespace":"default"}}
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":4,"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"1"},"managers":["Helm Update"],"name":"sh.helm.release.v1.rel.v1","namespace":"default"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/one.yaml","templates/two.yaml"],"values":{"a":"1"}},"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","status":"uninstalling"},"manifest":["# Source: web/templates/one.yaml","# Source: web/templates/two.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"}

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
-import { extractChartArchive, readChartArchive } from "../src/archive.js";
+import "./isolated-home.js";
+import { readChartArchive } from "../src/archive.js";
+import { expandChartArchive } from "../src/chart-expand.js";
 import { loadChart } from "../src/chart.js";
 
 function tarGzip(files: ReadonlyArray<{ name: string; contents: string | Buffer; modTime?: Date; paxMtime?: string }>): Buffer {
@@ -62,46 +64,57 @@ test("retains archive file modification times", async () => {
   assert.equal(modTimesNanoseconds.get("templates/configmap.yaml"), 1_700_000_000_123_456_789n);
 });
 
-test("extracts archive payloads to disk with the shared safety checks", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-stream-archive-"));
+test("unpacks a chart archive into a directory named after the chart", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-expand-"));
+  const limits = { maxBytes: 1024, maxEntries: 10 };
+  const chartYaml = (name: string): string => `apiVersion: v2\nname: ${name}\nversion: 1.0.0\n`;
   try {
-    const destination = path.join(directory, "chart");
-    const script = Buffer.from("#!/bin/sh\necho ready\n");
-    await extractChartArchive(tarGzip([
-      { name: "sample/Chart.yaml", contents: "apiVersion: v2\nname: sample\nversion: 1.0.0\n" },
-      { name: "sample/templates/run.sh", contents: script },
-    ]), destination, { maxBytes: 1024, maxEntries: 10 }, (fileName) => fileName.endsWith(".sh") ? 0o755 : 0o644);
-    assert.deepEqual(await readFile(path.join(destination, "Chart.yaml")), Buffer.from("apiVersion: v2\nname: sample\nversion: 1.0.0\n"));
-    assert.deepEqual(await readFile(path.join(destination, "templates", "run.sh")), script);
-    assert.notEqual((await stat(path.join(destination, "templates", "run.sh"))).mode & 0o111, 0);
+    const chartPath = await expandChartArchive(tarGzip([
+      { name: "anything/Chart.yaml", contents: chartYaml("sample") },
+      { name: "anything/templates/run.sh", contents: "echo ready\n" },
+    ]), directory, limits);
+    assert.equal(chartPath, path.join(directory, "sample"));
+    assert.equal(await readFile(path.join(chartPath, "Chart.yaml"), "utf8"), chartYaml("sample"));
+    assert.equal(await readFile(path.join(chartPath, "templates", "run.sh"), "utf8"), "echo ready\n");
 
-    await assert.rejects(
-      extractChartArchive(tarGzip([{ name: "sample/../escape", contents: "bad" }]), path.join(directory, "unsafe"), { maxBytes: 1024, maxEntries: 10 }),
-      /parent directory/u,
-    );
-    await assert.rejects(
-      extractChartArchive(tarGzip([{ name: "sample/large.bin", contents: Buffer.alloc(2) }]), path.join(directory, "oversized"), { maxBytes: 1, maxEntries: 10 }),
-      /1-byte size limit/u,
-    );
+    const cases: readonly (readonly [files: Parameters<typeof tarGzip>[0], message: string])[] = [
+      [[{ name: "sample/../escape", contents: "bad" }], "chart illegally references parent directory"],
+      [[{ name: "sample//etc/passwd", contents: "bad" }], "chart illegally contains absolute paths"],
+      [[{ name: "sample", contents: "bad" }], 'chart illegally contains content outside the base directory: "sample"'],
+      [[{ name: "sample/large.bin", contents: Buffer.alloc(1025) }], "chart exceeds maximum decompressed size of 1024 bytes"],
+      [[{ name: "sample/values.yaml", contents: "" }], "chart name not specified"],
+      [[{ name: "sample/Chart.yaml", contents: chartYaml(".") }], 'chart name "." is not allowed'],
+      [[{ name: "sample/Chart.yaml", contents: chartYaml("a/b") }], 'chart name "a/b" must not contain path separators'],
+      [[], "no files in chart archive"],
+    ];
+    for (const [files, message] of cases) await assert.rejects(expandChartArchive(tarGzip(files), directory, limits), { message });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test("extracts safe archive paths when the destination is the filesystem root", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-root-extract-"));
-  const root = path.parse(directory).root;
-  const archivePath = `sample/${path.relative(root, directory).split(path.sep).join("/")}/Chart.yaml`;
-  try {
-    await extractChartArchive(
-      tarGzip([{ name: archivePath, contents: "apiVersion: v2\nname: sample\nversion: 1.0.0\n" }]),
-      root,
-      { maxBytes: 1024, maxEntries: 10 },
-    );
-    assert.equal(await readFile(path.join(directory, "Chart.yaml"), "utf8"), "apiVersion: v2\nname: sample\nversion: 1.0.0\n");
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+test("reads archives with space-padded numbers, links and backslashes, and refuses damaged ones", async () => {
+  const limits = { maxBytes: 4096, maxEntries: 10 };
+  const chart = tarEntry("sample/Chart.yaml", Buffer.from("name: sample\n"), "0");
+  chart.write("000644 \0", 100, 8, "ascii");
+  chart.fill(0x20, 148, 156);
+  writeOctal(chart, 148, 8, chart.subarray(0, 512).reduce((sum, byte) => sum + byte, 0));
+  const archive = Buffer.concat([
+    chart,
+    tarEntry("sample/link", Buffer.alloc(0), "2"),
+    tarEntry("sample\\templates\\a.yaml", Buffer.from("a: 1\n"), "0"),
+    tarEntry("sample/charts/", Buffer.alloc(0), "5"),
+  ]);
+  const files = await readChartArchive(gzipSync(archive), limits);
+  assert.deepEqual([...files].map(([name, data]) => [name, data.toString()]), [
+    ["Chart.yaml", "name: sample\n"], ["link", ""], ["templates/a.yaml", "a: 1\n"],
+  ]);
+
+  await assert.rejects(readChartArchive(gzipSync(archive.subarray(0, 520)), limits), { message: "unexpected EOF" });
+  const wrongChecksum = Buffer.from(archive);
+  wrongChecksum[0] = 0x41;
+  await assert.rejects(readChartArchive(gzipSync(wrongChecksum), limits), { message: "archive/tar: invalid tar header" });
+  await assert.rejects(readChartArchive(gzipSync(archive).subarray(0, 60), limits), { message: "unexpected EOF" });
 });
 
 function writeOctal(header: Buffer, offset: number, length: number, value: number): void {
@@ -156,11 +169,14 @@ test("rejects unsafe and incomplete archives", async () => {
   try {
     const archivePath = path.join(directory, "unsafe.tgz");
     await writeFile(archivePath, tarGzip([{ name: "sample/../Chart.yaml", contents: "invalid" }]));
-    await assert.rejects(loadChart(archivePath), /parent directory/);
+    await assert.rejects(loadChart(archivePath), hasCause("chart illegally references parent directory"));
     await writeFile(archivePath, tarGzip([{ name: "Chart.yaml", contents: "invalid" }]));
-    await assert.rejects(loadChart(archivePath), /not in base directory/);
+    await assert.rejects(loadChart(archivePath), hasCause('chart illegally contains content outside the base directory: "Chart.yaml"'));
     await writeFile(archivePath, Buffer.from("not gzip"));
-    await assert.rejects(loadChart(archivePath));
+    await assert.rejects(loadChart(archivePath), { message: `file '${archivePath}' does not appear to be a gzipped archive; got 'application/octet-stream'` });
+    const valuesPath = path.join(directory, "values.yaml");
+    await writeFile(valuesPath, "a: 1\n");
+    await assert.rejects(loadChart(valuesPath), { message: `file '${valuesPath}' seems to be a YAML file, but expected a gzipped archive` });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -174,9 +190,19 @@ test("enforces archive decompressed size and entry limits", async () => {
       { name: "sample/Chart.yaml", contents: "apiVersion: v2\nname: sample\nversion: 1.2.3\n" },
       { name: "sample/README.md", contents: "Sample chart\n" },
     ]));
-    await assert.rejects(loadChart(archivePath, { maxBytes: 1 }), /size limit/);
-    await assert.rejects(loadChart(archivePath, { maxFiles: 1 }), /archive entries/);
+    await assert.rejects(loadChart(archivePath, { maxBytes: 1 }), hasCause("chart exceeds maximum decompressed size of 1 bytes"));
+    await assert.rejects(loadChart(archivePath, { maxFiles: 1 }), hasCause("chart contains more than 1 tar entries"));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+/** Like Helm, the message says only that the archive is wrong. The cause has the details. */
+function hasCause(message: string): (error: unknown) => boolean {
+  return (error) => {
+    assert.ok(error instanceof Error && error.cause instanceof Error);
+    assert.equal(error.message, "unable to load chart archive");
+    assert.equal(error.cause.message, message);
+    return true;
+  };
+}

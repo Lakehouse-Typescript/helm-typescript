@@ -1,0 +1,93 @@
+$ helm install web --generate-name
+exit 0
+  NAME: web-SECONDS
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"web-SECONDS","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.web-SECONDS.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"web-SECONDS","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"web-SECONDS","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.web-SECONDS.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"web-SECONDS","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.web-SECONDS.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"web-SECONDS","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm install Bad_Name web
+exit 1
+! level=ERROR msg="release name check failed" error="release name \"Bad_Name\": invalid release name, must match regex ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ and the length must not be longer than 53"
+! Error: INSTALLATION FAILED: release name check failed: release name "Bad_Name": invalid release name, must match regex ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ and the length must not be longer than 53
+
+$ helm install web
+exit 1
+! Error: INSTALLATION FAILED: must either provide a name or specify --generate-name
+
+$ helm install web --name-template x-{{ add 1 2 }}
+exit 1
+! Error: INSTALLATION FAILED: unable to continue with install: ConfigMap "one" in namespace "default" exists and cannot be imported into the current release: invalid ownership metadata; annotation validation error: key "meta.helm.sh/release-name" must equal "x-3": current value is "web-SECONDS"
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+
+$ helm install a web --generate-name
+exit 1
+! Error: INSTALLATION FAILED: cannot set --generate-name and also specify a name
+
+$ helm install  web
+exit 1
+! level=ERROR msg="release name check failed" error="release name \"\": no name provided"
+! Error: INSTALLATION FAILED: release name check failed: release name "": no name provided
+
+$ helm install a missing
+exit 1
+! Error: INSTALLATION FAILED: non-absolute URLs should be in form of repo_name/path_to_chart, got: missing
+
+$ helm install aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa web
+exit 1
+! level=ERROR msg="release name check failed" error="release name \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": invalid release name, must match regex ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ and the length must not be longer than 53"
+! Error: INSTALLATION FAILED: release name check failed: release name "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": invalid release name, must match regex ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ and the length must not be longer than 53
+
+$ helm upgrade Bad_Name web
+exit 1
+! Error: UPGRADE FAILED: release name is invalid: Bad_Name
+
+$ helm upgrade nope web
+exit 1
+! Error: UPGRADE FAILED: "nope" has no deployed releases
+
+$ helm status Bad_Name
+exit 1
+! Error: releaseContent: Release name is invalid: Bad_Name
+
+$ helm history Bad_Name
+exit 1
+! Error: release name is invalid: Bad_Name
+
+$ helm history nope
+exit 1
+! Error: release: not found
+
+$ helm get values nope
+exit 1
+! Error: release: not found
+
+$ helm uninstall Bad_Name
+exit 1
+! Error: uninstall: Release name is invalid: Bad_Name
+
+$ helm test Bad_Name
+exit 1
+! Error: releaseTest: Release name is invalid: Bad_Name
+
+$ helm rollback Bad_Name
+exit 1
+! Error: prepareRollback: Release name is invalid: Bad_Name
+
+$ helm get all Bad_Name
+exit 1
+! Error: releaseContent: Release name is invalid: Bad_Name
+
+$ helm upgrade -i Bad_Name web
+exit 1
+! Error: release name is invalid: Bad_Name
+
+objects
+{"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"web-SECONDS","meta.helm.sh/release-namespace":"default"},"generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managers":["helm Apply"],"name":"one","namespace":"default"}}
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":2,"labels":{"name":"web-SECONDS","owner":"helm","status":"deployed","version":"1"},"managers":["Helm Update"],"name":"sh.helm.release.v1.web-SECONDS.v1","namespace":"default"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml"],"values":{"a":"1"}},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"web-SECONDS","namespace":"default","version":1},"type":"helm.sh/release.v1"}

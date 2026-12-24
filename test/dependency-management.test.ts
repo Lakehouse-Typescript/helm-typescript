@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import "./isolated-home.js";
 import { buildChartDependencies, updateChartDependencies } from "../src/dependency-management.js";
 import { loadChart } from "../src/chart.js";
 import { packageChart } from "../src/package.js";
@@ -131,7 +132,7 @@ test("dependency update resolves HTTP chart repositories and repository aliases"
       repositoryConfig: configPath,
       onMessage: (message) => directMessages.push(message),
     });
-    assert.equal(directMessages.join(""), `Saving 1 charts\nDownloading child from repo ${repositoryUrl}\nDeleting outdated charts\n`);
+    assert.equal(directMessages.join(""), `Hang tight while we grab the latest from your chart repositories...\n...Successfully got an update from the "local" chart repository\nUpdate Complete. ⎈Happy Helming!⎈\nSaving 1 charts\nDownloading child from repo ${repositoryUrl}\nDeleting outdated charts\n`);
     assert.deepEqual(await readFile(path.join(directChart, "charts", "child-1.2.3.tgz")), archive);
 
     await updateChartDependencies(aliasChart, { repositoryCache: cache, repositoryConfig: configPath });
@@ -229,6 +230,9 @@ test("dependency update verifies HTTP chart provenance with the selected keyring
     assert.deepEqual(await readFile(path.join(chartPath, "charts", "hashtest-1.2.3.tgz")), chartArchive);
 
     await rm(path.join(chartPath, "charts", "hashtest-1.2.3.tgz"));
+    // Unlike an update, a build needs to know the repository.
+    await assert.rejects(buildChartDependencies(chartPath, { repositoryConfig: path.join(root, "repositories.yaml") }), /no repository definition for http/u);
+    await writeFile(path.join(root, "repositories.yaml"), `repositories: [{ name: signed, url: "${repositoryUrl}" }]\n`);
     await assert.rejects(buildChartDependencies(chartPath, {
       repositoryCache: path.join(root, "repository-cache"),
       repositoryConfig: path.join(root, "repositories.yaml"),

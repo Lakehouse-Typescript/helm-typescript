@@ -1,745 +1,497 @@
-import { compareUtf8 } from "./string-order.js";
-import { isGoUnicode17Letter, isGoUnicode17Mark, isGoUnicode17Number, isGoUnicode17Punctuation, isGoUnicode17Symbol } from "./go-unicode.js";
+import { formatGoFloat, type GoFloatFormat } from "./go-float.js";
+import { canBackquote, quoteGoRune, quoteGoString } from "./go-quote.js";
+import { bytesToGoString, goStringToBytes } from "./go-string.js";
+import { GoTime } from "./go-time.js";
+import { isGoUnicode17Printable } from "./go-unicode.js";
+import {
+  anyType, getItems, GoComplex, GoInteger, GoStruct, isUnsigned, sortedKeys, toBigInt, typeOf, type GoMap, type GoType,
+} from "./go-values.js";
 
-export interface GoPrintfContext {
-  readonly formatValue: (value: unknown) => string;
-  readonly complexParts?: (value: unknown) => { readonly real: number; readonly imaginary: number } | undefined;
-  readonly stringBytes?: (value: unknown) => Buffer | undefined;
-  readonly typeOf: (value: unknown) => string;
+/** Go's fmt.Sprintf. */
+export function formatGoText(format: string, args: readonly unknown[]): string {
+  return new Printer().printFormat(format, args);
 }
 
-const defaultPrintfFlags: PrintfFlags = { alternate: false, left: false, plus: false, space: false, zero: false };
-
-export function formatGoFloatValue(value: number): string {
-  return formatFloat("g", value, undefined, undefined, defaultPrintfFlags);
+/** Go's fmt.Sprint, which puts spaces between arguments when neither side is a string. */
+export function printGo(args: readonly unknown[]): string {
+  return args.map((arg, index) => {
+    const separator = index > 0 && typeof arg !== "string" && typeof args[index - 1] !== "string" ? " " : "";
+    return separator + formatGoValue(arg);
+  }).join("");
 }
 
-interface PrintfFlags {
-  readonly alternate: boolean;
-  readonly left: boolean;
-  readonly plus: boolean;
-  readonly space: boolean;
-  readonly zero: boolean;
+/** Go's fmt.Sprintln: spaces between all values, and a new line at the end. */
+export function printGoLine(args: readonly unknown[]): string {
+  return `${args.map(formatGoValue).join(" ")}\n`;
 }
 
-interface ParsedIndex {
-  readonly index: number;
-  readonly end: number;
+/** Formats a value like %v. */
+export function formatGoValue(value: unknown): string {
+  return typeof value === "string" ? value : new Printer().printValue(value, "v");
 }
 
-export function formatGoPrintf(formatString: string, values: readonly unknown[], context: GoPrintfContext): string {
-  let output = "";
-  let nextArgument = 0;
-  let index = 0;
+export function typeName(value: unknown): string {
+  return typeOf(value)?.name ?? "<nil>";
+}
 
-  while (index < formatString.length) {
-    const percentIndex = formatString.indexOf("%", index);
-    if (percentIndex < 0) {
-      output += formatString.slice(index);
-      break;
-    }
-    output += formatString.slice(index, percentIndex);
-    index = percentIndex + 1;
-    if (formatString[index] === "%") {
-      output += "%";
-      index += 1;
-      continue;
-    }
+const maxNumber = 1_000_000;
 
-    let argumentIndex = readArgumentIndex(formatString, index);
-    if (argumentIndex) {
-      index = argumentIndex.end;
-    }
-    let alternate = false;
-    let left = false;
-    let plus = false;
-    let space = false;
-    let zero = false;
-    while (index < formatString.length) {
-      const flag = formatString[index];
-      if (flag === "#") alternate = true;
-      else if (flag === "-") left = true;
-      else if (flag === "+") plus = true;
-      else if (flag === " ") space = true;
-      else if (flag === "0") zero = true;
-      else break;
-      index += 1;
-    }
+/** A port of the printer in Go's fmt package. */
+class Printer {
+  private output: string[] = [];
+  private width: number | undefined;
+  private precision: number | undefined;
+  private minus = false;
+  private plus = false;
+  private sharp = false;
+  private space = false;
+  private zero = false;
+  /** The flags + and # of the verb %v have a meaning of their own. */
+  private plusV = false;
+  private sharpV = false;
+  /** Set while a wrong verb is reported, when String methods don't count. */
+  private isReporting = false;
 
-    let width: number | undefined;
-    let widthError = "";
-    if (formatString[index] === "*") {
-      const widthArgument = consumeArgument(values, argumentIndex?.index, () => nextArgument, (value) => { nextArgument = value; });
-      argumentIndex = undefined;
-      index += 1;
-      if (!widthArgument.present || !isIntegerArgument(widthArgument.value, context)) {
-        widthError = "%!(BADWIDTH)";
-      } else {
-        const rawWidth = toInteger(widthArgument.value);
-        if (rawWidth < 0) {
-          left = true;
+  printValue(value: unknown, verb: string): string {
+    this.printArgument(value, verb);
+    return this.output.join("");
+  }
+
+  printFormat(format: string, args: readonly unknown[]): string {
+    const { output } = this;
+    let argumentNumber = 0;
+    let isReordered = false;
+    let isGoodNumber = true;
+    let index = 0;
+
+    const readNumber = (): number | undefined => {
+      const digits = /^\d*/u.exec(format.slice(index, index + 20))?.[0] ?? "";
+      let value = 0;
+      for (const digit of digits) {
+        if (value > maxNumber) {
+          index = format.length;
+          return undefined;
         }
-        width = safeWidth(Math.abs(rawWidth));
+        value = value * 10 + Number(digit);
       }
-    } else {
-      const widthStart = index;
-      while (isDigit(formatString[index])) index += 1;
-      if (index > widthStart) width = safeWidth(Number(formatString.slice(widthStart, index)));
-    }
-
-    let precision: number | undefined;
-    let precisionError = "";
-    if (formatString[index] === ".") {
-      index += 1;
-      const precisionIndex = readArgumentIndex(formatString, index);
-      if (precisionIndex) {
-        argumentIndex = precisionIndex;
-        index = precisionIndex.end;
-      }
-      if (formatString[index] === "*") {
-        const precisionArgument = consumeArgument(values, argumentIndex?.index, () => nextArgument, (value) => { nextArgument = value; });
-        argumentIndex = undefined;
+      index += digits.length;
+      return digits === "" ? undefined : value;
+    };
+    /** Reads an explicit argument number such as [2]. */
+    const readArgumentNumber = (): boolean => {
+      if (format[index] !== "[") return false;
+      isReordered = true;
+      const end = format.indexOf("]", index);
+      if (end < 0 || format.length - index < 3) {
+        isGoodNumber = false;
         index += 1;
-        if (!precisionArgument.present || !isIntegerArgument(precisionArgument.value, context)) {
-          precisionError = "%!(BADPREC)";
-        } else {
-          const rawPrecision = toInteger(precisionArgument.value);
-          precision = rawPrecision < 0 ? undefined : safeWidth(rawPrecision);
+        return false;
+      }
+      const digits = format.slice(index + 1, end);
+      index = end + 1;
+      const isNumber = /^\d{1,7}$/u.test(digits);
+      const position = Number(digits) - 1;
+      if (isNumber && position >= 0 && position < args.length) {
+        argumentNumber = position;
+        return true;
+      }
+      isGoodNumber = false;
+      return isNumber;
+    };
+    /** Takes a width or precision from the arguments, for "*". */
+    const takeNumber = (): number | undefined => {
+      const value = args[argumentNumber];
+      if (argumentNumber < args.length) argumentNumber += 1;
+      const number = typeof value === "bigint" || value instanceof GoInteger ? toBigInt(value) : undefined;
+      return number === undefined || number > maxNumber || number < -maxNumber ? undefined : Number(number);
+    };
+
+    while (index < format.length) {
+      isGoodNumber = true;
+      const start = format.indexOf("%", index);
+      if (start < 0) {
+        output.push(format.slice(index));
+        break;
+      }
+      if (start > index) output.push(format.slice(index, start));
+      index = start + 1;
+      this.clearFlags();
+      for (; "#0+- ".includes(format[index] ?? "."); index += 1) {
+        if (format[index] === "#") this.sharp = true;
+        else if (format[index] === "0") this.zero = true;
+        else if (format[index] === "+") this.plus = true;
+        else if (format[index] === "-") this.minus = true;
+        else this.space = true;
+      }
+
+      let isAfterNumber = readArgumentNumber();
+      if (format[index] === "*") {
+        index += 1;
+        this.width = takeNumber();
+        if (this.width === undefined) output.push("%!(BADWIDTH)");
+        else if (this.width < 0) {
+          this.width = -this.width;
+          this.minus = true;
+          this.zero = false;
         }
+        isAfterNumber = false;
       } else {
-        const precisionStart = index;
-        while (isDigit(formatString[index])) index += 1;
-        precision = index > precisionStart ? safeWidth(Number(formatString.slice(precisionStart, index))) : 0;
+        this.width = readNumber();
+        if (isAfterNumber && this.width !== undefined) isGoodNumber = false;
+      }
+
+      if (index + 1 < format.length && format[index] === ".") {
+        index += 1;
+        if (isAfterNumber) isGoodNumber = false;
+        isAfterNumber = readArgumentNumber();
+        if (format[index] === "*") {
+          index += 1;
+          const precision = takeNumber();
+          this.precision = precision === undefined || precision < 0 ? undefined : precision;
+          if (this.precision === undefined) output.push("%!(BADPREC)");
+          isAfterNumber = false;
+        } else this.precision = readNumber() ?? 0;
+      }
+      if (!isAfterNumber) readArgumentNumber();
+
+      if (index >= format.length) {
+        output.push("%!(NOVERB)");
+        break;
+      }
+      const verb = String.fromCodePoint(format.codePointAt(index) ?? 0);
+      index += verb.length;
+      if (verb === "%") output.push("%");
+      else if (!isGoodNumber) output.push(`%!${verb}(BADINDEX)`);
+      else if (argumentNumber >= args.length) output.push(`%!${verb}(MISSING)`);
+      else {
+        if (verb === "v" || verb === "w") {
+          this.sharpV = this.sharp;
+          this.plusV = this.plus;
+          this.sharp = false;
+          this.plus = false;
+        }
+        this.printArgument(args[argumentNumber], verb);
+        argumentNumber += 1;
       }
     }
 
-    const valueIndex = readArgumentIndex(formatString, index);
-    if (valueIndex) {
-      argumentIndex = valueIndex;
-      index = valueIndex.end;
-    }
-
-    const verb = formatString[index];
-    if (verb === undefined) {
-      output += "%!NOVERB";
-      break;
-    }
-    index += 1;
-    const flags: PrintfFlags = { alternate, left, plus, space, zero };
-    const selected = consumeArgument(values, argumentIndex?.index, () => nextArgument, (value) => { nextArgument = value; });
-    if (!selected.present) {
-      output += widthError + precisionError + "%!" + verb + "(MISSING)";
-      continue;
-    }
-    output += widthError + precisionError + formatArgument(verb, selected.value, width, precision, flags, context);
-  }
-
-  if (nextArgument < values.length) {
-    const extra = values.slice(nextArgument).map((value) => context.typeOf(value) + "=" + formatGoValue(value, context)).join(", ");
-    output += "%!(EXTRA " + extra + ")";
-  }
-  return output;
-}
-
-function consumeArgument(
-  values: readonly unknown[],
-  explicitIndex: number | undefined,
-  getNextArgument: () => number,
-  setNextArgument: (value: number) => void,
-): { readonly present: boolean; readonly value: unknown } {
-  const selectedIndex = explicitIndex ?? getNextArgument();
-  if (selectedIndex >= 0) setNextArgument(Math.max(getNextArgument(), selectedIndex + 1));
-  return selectedIndex >= 0 && selectedIndex < values.length
-    ? { present: true, value: values[selectedIndex] }
-    : { present: false, value: undefined };
-}
-
-function readArgumentIndex(value: string, start: number): ParsedIndex | undefined {
-  if (value[start] !== "[") return undefined;
-  const end = value.indexOf("]", start + 1);
-  if (end < 0) return undefined;
-  const digits = value.slice(start + 1, end);
-  if (!/^[1-9]\d*$/u.test(digits)) return undefined;
-  return { index: Number(digits) - 1, end: end + 1 };
-}
-
-function isDigit(value: string | undefined): boolean {
-  return value !== undefined && value >= "0" && value <= "9";
-}
-
-function isIntegerArgument(value: unknown, context?: GoPrintfContext): boolean {
-  const type = context?.typeOf(value);
-  if (type === "float64") return false;
-  if (type === "int64" || type === "time.Duration") return true;
-  if (typeof value === "bigint") return true;
-  if (typeof value === "number") return Number.isInteger(value);
-  return value !== null && typeof value === "object" && Number.isInteger(Number(value));
-}
-
-function toInteger(value: unknown): number {
-  if (typeof value === "bigint") return Number(value);
-  return Number(value);
-}
-
-function safeWidth(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.min(100_000, Math.max(0, Math.trunc(value)));
-}
-
-function formatArgument(verb: string, value: unknown, width: number | undefined, precision: number | undefined, flags: PrintfFlags, context: GoPrintfContext): string {
-  if (verb === "T") return padString(context.typeOf(value), width, flags.left);
-  if (verb === "v" && flags.alternate) return padString(formatGoSyntaxValue(value, context), width, flags.left);
-  if (Buffer.isBuffer(value)) {
-    if (verb === "s") return padString(truncateString(value.toString("utf8"), precision), width, flags.left);
-    if (verb === "q") return padString(formatQuotedBytes(value, flags), width, flags.left);
-    if (verb === "x" || verb === "X") return formatHexBytes(value, verb, width, precision, flags);
-    if (verb === "t") return "[" + [...value].map((byte) => "%!t(uint8=" + byte.toString() + ")").join(" ") + "]";
-    return formatComposite([...value], verb, width, precision, flags, context);
-  }
-  if (Array.isArray(value) || value instanceof Map || isCompositeRecord(value, context)) {
-    return formatComposite(value, verb, width, precision, flags, context);
-  }
-  if (verb === "v") return padString(formatGoValue(value, context), width, flags.left);
-  if (context.typeOf(value) === "complex128" && context.complexParts) {
-    const parts = context.complexParts(value);
-    if (parts && ["b", "x", "X", "e", "E", "f", "F", "g", "G"].includes(verb)) {
-      return formatComplex(verb, parts.real, parts.imaginary, width, precision, flags);
-    }
-  }
-  if (verb === "s") {
-    if (context.typeOf(value) !== "string" && context.typeOf(value) !== "time.Duration") return formatMismatch(verb, value, width, precision, flags, context);
-    return padString(truncateString(context.formatValue(value), precision), width, flags.left);
-  }
-  if (verb === "q") {
-    if (context.typeOf(value) === "string") {
-      const bytes = context.stringBytes?.(value);
-      const formatted = bytes ? formatQuotedBytes(bytes, flags) : formatQuotedString(truncateString(context.formatValue(value), precision), flags);
-      return padString(formatted, width, flags.left);
-    }
-    if (context.typeOf(value) === "time.Duration") {
-      return padString(formatQuotedString(truncateString(context.formatValue(value), precision), flags), width, flags.left);
-    }
-    if (isIntegerArgument(value, context)) {
-      return padString(formatQuotedRune(integerToRune(toBigInt(value, context)), flags), width, flags.left);
-    }
-    return formatMismatch(verb, value, width, precision, flags, context);
-  }
-  if (verb === "t") {
-    return typeof value === "boolean" ? padString(String(value), width, flags.left) : formatMismatch(verb, value, width, precision, flags, context);
-  }
-  if ((verb === "x" || verb === "X") && context.typeOf(value) === "string") {
-    return formatHexBytes(context.stringBytes?.(value) ?? Buffer.from(context.formatValue(value)), verb, width, precision, flags);
-  }
-  if (verb === "b" && context.typeOf(value) === "float64" && typeof Number(value) === "number") {
-    return formatFloatBinary(Number(value), width, flags);
-  }
-  if ((verb === "x" || verb === "X") && context.typeOf(value) === "float64" && typeof Number(value) === "number") {
-    return formatFloatHex(Number(value), verb, precision, width, flags);
-  }
-  if (["b", "c", "d", "o", "O", "x", "X", "U"].includes(verb)) {
-    if (!isIntegerArgument(value, context)) return formatMismatch(verb, value, width, precision, flags, context);
-    return formatInteger(verb, value, width, precision, flags, context);
-  }
-  if (["e", "E", "f", "F", "g", "G"].includes(verb)) {
-    if (context.typeOf(value) !== "float64" || typeof Number(value) !== "number") return formatMismatch(verb, value, width, precision, flags, context);
-    return formatFloat(verb, Number(value), width, precision, flags);
-  }
-  return formatMismatch(verb, value, width, precision, flags, context);
-}
-
-function formatComplex(
-  verb: string,
-  real: number,
-  imaginary: number,
-  width: number | undefined,
-  precision: number | undefined,
-  flags: PrintfFlags,
-): string {
-  const imaginaryFlags = { ...flags, plus: true };
-  const formatComponent = (value: number, componentFlags: PrintfFlags): string => {
-    if (verb === "b") return formatFloatBinary(value, width, componentFlags);
-    if (verb === "x" || verb === "X") return formatFloatHex(value, verb, precision, width, componentFlags);
-    return formatFloat(verb, value, width, precision, componentFlags);
-  };
-  return `(${formatComponent(real, flags)}${formatComponent(imaginary, imaginaryFlags)}i)`;
-}
-
-function formatComposite(value: unknown, verb: string, width: number | undefined, precision: number | undefined, flags: PrintfFlags, context: GoPrintfContext): string {
-  if (Array.isArray(value)) {
-    return "[" + value.map((item) => formatArgument(verb, item, width, precision, flags, context)).join(" ") + "]";
-  }
-  const entries = mapEntries(value);
-  return "map[" + entries.map(([key, item]) => `${formatArgument(verb, key, width, precision, flags, context)}:${formatArgument(verb, item, width, precision, flags, context)}`).join(" ") + "]";
-}
-
-function isCompositeRecord(value: unknown, context: GoPrintfContext): value is Record<string, unknown> {
-  return isRecordLike(value) && !["complex128", "float64", "int", "int64", "string", "time.Duration", "time.Time", "uint8"].includes(context.typeOf(value));
-}
-
-function mapEntries(value: unknown): Array<readonly [unknown, unknown]> {
-  if (value instanceof Map) {
-    return [...value.entries()].sort(([left], [right]) => compareUtf8(String(left), String(right)));
-  }
-  if (isRecordLike(value)) {
-    return Object.keys(value).sort(compareUtf8).map((key) => [key, value[key]] as const);
-  }
-  return [];
-}
-
-function formatInteger(verb: string, value: unknown, width: number | undefined, precision: number | undefined, flags: PrintfFlags, context: GoPrintfContext): string {
-  const integer = toBigInt(value, context);
-  const negative = integer < 0n;
-  const absolute = negative ? -integer : integer;
-  let digits: string;
-  let prefix = "";
-  if (verb === "c") {
-    return padString(integerToRune(integer), width, flags.left);
-  }
-  if (verb === "U") {
-    const unsigned = integer < 0n ? (1n << 64n) + integer : integer;
-    digits = unsigned.toString(16).toUpperCase().padStart(4, "0");
-    const codePoint = "U+" + digits;
-    const printable = integer >= 0n && integer <= 0x10ffffn && isGoPrintableRune(Number(integer));
-    const rendered = flags.alternate && printable ? codePoint + " " + quoteGoRune(String.fromCodePoint(Number(integer)), flags.plus) : codePoint;
-    return padString(rendered, width, flags.left);
-  }
-  const radix = verb === "b" ? 2 : verb === "o" || verb === "O" ? 8 : verb === "x" || verb === "X" ? 16 : 10;
-  digits = absolute.toString(radix);
-  if (verb === "X") digits = digits.toUpperCase();
-  if (precision !== undefined) digits = digits.padStart(precision, "0");
-  if (verb === "O") {
-    prefix = "0o";
-    if (flags.alternate && digits !== "" && !digits.startsWith("0")) digits = "0" + digits;
-  } else if (flags.alternate) {
-    if (verb === "b") prefix = "0b";
-    else if (verb === "o") prefix = digits === "" || digits.startsWith("0") ? "" : "0";
-    else if (verb === "x") prefix = "0x";
-    else if (verb === "X") prefix = "0X";
-  }
-  const sign = negative ? "-" : flags.plus ? "+" : flags.space ? " " : "";
-  const zeroPadding = flags.zero && !flags.left && precision === undefined && width !== undefined
-    ? Math.max(0, width - sign.length - digits.length)
-    : 0;
-  const rendered = sign + prefix + "0".repeat(zeroPadding) + digits;
-  return width === undefined || flags.zero ? rendered : padString(rendered, width, flags.left);
-}
-
-function formatFloatBinary(value: number, width: number | undefined, flags: PrintfFlags): string {
-  if (Number.isNaN(value) || !Number.isFinite(value)) {
-    return padString(formatSpecialFloat(value, flags), width, flags.left);
-  }
-  const parts = float64Parts(Math.abs(value));
-  const mantissa = parts.exponentBits === 0 ? parts.fraction : (1n << 52n) | parts.fraction;
-  const exponent = parts.exponentBits === 0 ? -1074 : parts.exponentBits - 1023 - 52;
-  const negative = value < 0 || Object.is(value, -0);
-  const sign = negative ? "-" : flags.plus ? "+" : flags.space ? " " : "";
-  const body = mantissa.toString() + "p" + (exponent >= 0 ? "+" : "") + exponent.toString();
-  return padNumericString(sign, body, width, flags);
-}
-
-function formatFloatHex(value: number, verb: "x" | "X", precision: number | undefined, width: number | undefined, flags: PrintfFlags): string {
-  if (Number.isNaN(value) || !Number.isFinite(value)) {
-    return padString(formatSpecialFloat(value, flags), width, flags.left);
-  }
-  const negative = value < 0 || Object.is(value, -0);
-  if (value === 0) {
-    const zeroPrecision = precision ?? (flags.alternate && verb === "x" ? 4 : 0);
-    const prefix = verb === "X" ? "0X" : "0x";
-    const fraction = zeroPrecision === 0 ? flags.alternate ? "." : "" : "." + "0".repeat(safeWidth(zeroPrecision));
-    const sign = negative ? "-" : flags.plus ? "+" : flags.space ? " " : "";
-    const exponent = verb === "X" ? "P+00" : "p+00";
-    return padFloatHex(sign, prefix + "0" + fraction + exponent, width, flags);
-  }
-  const parts = float64Parts(Math.abs(value));
-  let exponent = parts.exponentBits === 0 ? -1022 : parts.exponentBits - 1023;
-  let fraction = parts.fraction;
-  let leading = "1";
-
-  if (parts.exponentBits === 0 && fraction !== 0n) {
-    let highestBit = 51;
-    while (highestBit > 0 && (fraction & (1n << BigInt(highestBit))) === 0n) highestBit -= 1;
-    const shift = 52 - highestBit;
-    const normalized = fraction << BigInt(shift);
-    exponent -= shift;
-    fraction = normalized & ((1n << 52n) - 1n);
-  } else if (parts.exponentBits === 0) {
-    leading = "0";
-  }
-
-  const requestedPrecision = precision;
-  let hexFraction = fraction.toString(16).padStart(13, "0");
-  if (requestedPrecision === undefined) {
-    hexFraction = hexFraction.replace(/0+$/u, "");
-  } else if (requestedPrecision < 13) {
-    const retainedBits = requestedPrecision * 4;
-    const discardedBits = 52 - retainedBits;
-    if (discardedBits > 0) {
-      const divisor = 1n << BigInt(discardedBits);
-      let retained = fraction / divisor;
-      const discarded = fraction % divisor;
-      const halfway = divisor / 2n;
-      if (discarded > halfway || (discarded === halfway && retained % 2n === 1n)) retained += 1n;
-      if (retained >= (1n << BigInt(retainedBits)) && retainedBits > 0) {
-        exponent += 1;
-        retained = 0n;
+    if (!isReordered && argumentNumber < args.length) {
+      this.clearFlags();
+      output.push("%!(EXTRA ");
+      for (const [position, arg] of args.slice(argumentNumber).entries()) {
+        if (position > 0) output.push(", ");
+        if (arg === undefined || arg === null) output.push("<nil>");
+        else {
+          output.push(typeName(arg), "=");
+          this.printArgument(arg, "v");
+        }
       }
-      if (retainedBits === 0 && retained > 0n) {
-        exponent += 1;
-        leading = "1";
-        retained = 0n;
+      output.push(")");
+    }
+    return output.join("");
+  }
+
+  private clearFlags(): void {
+    this.width = undefined;
+    this.precision = undefined;
+    this.minus = false;
+    this.plus = false;
+    this.sharp = false;
+    this.space = false;
+    this.zero = false;
+    this.plusV = false;
+    this.sharpV = false;
+  }
+
+  private printArgument(value: unknown, verb: string): void {
+    const type = typeOf(value);
+    if (!type) {
+      if (verb === "T" || verb === "v") this.pad("<nil>");
+      else this.reportVerb(value, undefined, verb);
+    } else if (verb === "T") this.printString(type.name, "s");
+    else if (verb === "p") this.printPointer(value, type, verb);
+    else this.print(value, type, verb, 0);
+  }
+
+  private print(value: unknown, type: GoType, verb: string, depth: number): void {
+    if (!this.isReporting && this.printWithMethod(value, type, verb)) return;
+    switch (type.kind) {
+      case "bool":
+        if (verb === "t" || verb === "v") this.pad(String(value));
+        else this.reportVerb(value, type, verb);
+        return;
+      case "string":
+        this.printString(value as string, verb);
+        return;
+      case "float64":
+        this.printFloat(value as number, verb);
+        return;
+      case "complex128":
+        this.printComplex(value as GoComplex, verb);
+        return;
+      case "slice":
+        this.printSlice(value as unknown[] | Uint8Array, type, verb, depth);
+        return;
+      case "map":
+        this.printMap(value as GoMap, type, verb, depth);
+        return;
+      case "struct":
+        this.printStruct(value, type, verb, depth);
+        return;
+      case "ptr":
+        if (depth > 0 || type.fields === undefined || type.isNil) this.printPointer(value, type, verb);
+        else {
+          this.output.push("&");
+          this.printStruct(value, { ...type, name: type.name.slice(1) }, verb, depth);
+        }
+        return;
+      case "func":
+      case "interface":
+        this.printPointer(value, type, verb);
+        return;
+      default:
+        this.printInteger(value as bigint | GoInteger, verb);
+    }
+  }
+
+  /** Prints types that have a text of their own. */
+  private printWithMethod(value: unknown, type: GoType, verb: string): boolean {
+    if (verb === "w") {
+      this.reportVerb(value, type, verb);
+      return true;
+    }
+    if (this.sharpV) {
+      if (!(value instanceof GoTime)) return false;
+      this.printString(value.toGoSyntax(), "s");
+      return true;
+    }
+    if (!type.toText || !"vsxXq".includes(verb)) return false;
+    this.printString(type.toText(value as never), verb);
+    return true;
+  }
+
+  private printItem(value: unknown, type: GoType, verb: string, depth: number): void {
+    const actual = type.kind === "interface" || type.kind === "ptr" ? typeOf(value) : type;
+    if (actual) this.print(value, actual, verb, depth + 1);
+    else this.output.push(this.sharpV ? `${type.name}(nil)` : "<nil>");
+  }
+
+  private printSlice(value: unknown[] | Uint8Array, type: GoType, verb: string, depth: number): void {
+    const { output } = this;
+    if (value instanceof Uint8Array) {
+      if (verb === "s") return this.pad(this.truncate(bytesToGoString(value)));
+      if (verb === "x" || verb === "X") return this.printHexadecimal(value, verb);
+      if (verb === "q") return this.printQuoted(bytesToGoString(value));
+    }
+    const name = depth === 0 && value instanceof Uint8Array ? "[]byte" : type.name;
+    if (this.sharpV && type.isNil) output.push(`${name}(nil)`);
+    else {
+      output.push(this.sharpV ? `${name}{` : "[");
+      for (const [index, item] of getItems(value).entries()) {
+        if (index > 0) output.push(this.sharpV ? ", " : " ");
+        this.printItem(item, type.element ?? anyType, verb, depth);
       }
-      hexFraction = retained.toString(16).padStart(requestedPrecision, "0");
+      output.push(this.sharpV ? "}" : "]");
     }
   }
 
-  if (requestedPrecision !== undefined) {
-    if (hexFraction.length > requestedPrecision) hexFraction = hexFraction.slice(0, requestedPrecision);
-    else hexFraction = hexFraction.padEnd(requestedPrecision, "0");
-  }
-  if (requestedPrecision === 0) hexFraction = "";
-  if (precision === undefined && flags.alternate && verb === "x" && hexFraction.length < 4) hexFraction = hexFraction.padEnd(4, "0");
-  const exponentSign = exponent >= 0 ? "+" : "-";
-  const exponentDigits = Math.abs(exponent).toString().padStart(2, "0");
-  const sign = negative ? "-" : flags.plus ? "+" : flags.space ? " " : "";
-  const radix = verb === "X" ? "0X" : "0x";
-  const body = leading + (hexFraction === "" ? flags.alternate ? "." : "" : "." + hexFraction) + "p" + exponentSign + exponentDigits;
-  return padFloatHex(sign, radix + (verb === "X" ? body.toUpperCase() : body), width, flags);
-}
-
-function formatSpecialFloat(value: number, flags: PrintfFlags): string {
-  const isNaN = Number.isNaN(value);
-  const sign = value < 0 ? "-" : flags.plus ? "+" : flags.space ? " " : isNaN ? "" : "+";
-  return sign + (isNaN ? "NaN" : "Inf");
-}
-
-function padNumericString(sign: string, body: string, width: number | undefined, flags: PrintfFlags): string {
-  const padding = width === undefined ? 0 : Math.max(0, width - [...sign + body].length);
-  if (flags.left) return sign + body + " ".repeat(padding);
-  if (flags.zero && padding > 0) return sign + "0".repeat(padding) + body;
-  return " ".repeat(padding) + sign + body;
-}
-
-function padFloatHex(sign: string, body: string, width: number | undefined, flags: PrintfFlags): string {
-  const padding = width === undefined ? 0 : Math.max(0, width - [...sign + body].length);
-  if (flags.left) return sign + body + " ".repeat(padding);
-  if (flags.zero && padding > 0) return sign + body.slice(0, 1) + "0".repeat(padding) + body.slice(1);
-  return " ".repeat(padding) + sign + body;
-}
-
-function float64Parts(value: number): { readonly exponentBits: number; readonly fraction: bigint } {
-  const buffer = Buffer.allocUnsafe(8);
-  buffer.writeDoubleBE(value);
-  const bits = buffer.readBigUInt64BE();
-  return {
-    exponentBits: Number((bits >> 52n) & 0x7ffn),
-    fraction: bits & ((1n << 52n) - 1n),
-  };
-}
-
-function formatHexBytes(value: Buffer, verb: string, width: number | undefined, precision: number | undefined, flags: PrintfFlags): string {
-  const bytes = precision === undefined ? [...value] : [...value].slice(0, precision);
-  const hexDigits = bytes.map((byte) => (verb === "X" ? byte.toString(16).toUpperCase() : byte.toString(16)).padStart(2, "0"));
-  let rendered = flags.space ? hexDigits.join(" ") : hexDigits.join("");
-  if (flags.alternate) {
-    const prefix = verb === "X" ? "0X" : "0x";
-    rendered = flags.space ? hexDigits.map((digit) => prefix + digit).join(" ") : prefix + rendered;
-  }
-  const padding = width === undefined ? 0 : Math.max(0, width - rendered.length);
-  if (flags.left) return rendered + " ".repeat(padding);
-  if (flags.zero && padding > 0) {
-    if (flags.alternate && !flags.space && rendered.length > 1) return rendered[0] + "0".repeat(padding) + rendered.slice(1);
-    return "0".repeat(padding) + rendered;
-  }
-  return " ".repeat(padding) + rendered;
-}
-
-function formatFloat(verb: string, value: number, width: number | undefined, precision: number | undefined, flags: PrintfFlags): string {
-  const digitsAfterDecimal = precision ?? 6;
-  const special = !Number.isFinite(value);
-  const absolute = Math.abs(value);
-  let digits: string;
-  if (special) digits = Number.isNaN(value) ? "NaN" : "Inf";
-  else if (verb === "f" || verb === "F") digits = formatFixedFloat(absolute, digitsAfterDecimal, flags.alternate);
-  else if (verb === "e" || verb === "E") digits = formatExponentialFloat(absolute, digitsAfterDecimal, flags.alternate, verb === "E");
-  else digits = formatGeneralFloat(absolute, precision, flags.alternate, verb === "G");
-  const negative = value < 0 || Object.is(value, -0);
-  const sign = negative ? "-" : special && !Number.isNaN(value) ? flags.plus ? "+" : flags.space ? " " : "+" : flags.plus ? "+" : flags.space ? " " : "";
-  return padNumericString(sign, digits, width, { ...flags, zero: flags.zero && !special });
-}
-
-function formatFixedFloat(value: number, precision: number, alternate: boolean): string {
-  const rounded = roundFloatAtDecimalScale(value, precision).toString().padStart(precision + 1, "0");
-  if (precision === 0) return alternate ? rounded + "." : rounded;
-  const point = rounded.length - precision;
-  return rounded.slice(0, point) + "." + rounded.slice(point);
-}
-
-function formatExponentialFloat(value: number, precision: number, alternate: boolean, uppercase: boolean): string {
-  const rounded = roundFloatToSignificant(value, precision + 1);
-  const fraction = rounded.digits.slice(1);
-  const mantissa = rounded.digits[0] + (fraction.length > 0 ? "." + fraction : alternate ? "." : "");
-  return mantissa + formatDecimalExponent(rounded.exponent, uppercase);
-}
-
-function formatGeneralFloat(value: number, precision: number | undefined, alternate: boolean, uppercase: boolean): string {
-  let digits: string;
-  let exponent: number;
-  if (precision === undefined) {
-    const shortest = value === 0 ? { digits: "0", exponent: 0 } : shortestDecimal(value);
-    digits = alternate ? shortest.digits.padEnd(Math.max(6, shortest.digits.length), "0") : shortest.digits;
-    exponent = shortest.exponent;
-  } else {
-    const rounded = roundFloatToSignificant(value, precision === 0 ? 1 : precision);
-    digits = rounded.digits;
-    exponent = rounded.exponent;
-    if (!alternate) digits = digits.replace(/0+$/u, "") || "0";
-  }
-
-  const significantDigits = precision === undefined ? 6 : precision === 0 ? 1 : precision;
-  const useExponent = exponent < -4 || exponent >= significantDigits;
-  if (useExponent) {
-    const mantissa = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : alternate ? "." : "");
-    return mantissa + formatDecimalExponent(exponent, uppercase);
-  }
-  return formatFixedFromSignificantDigits(digits, exponent, alternate);
-}
-
-function formatFixedFromSignificantDigits(digits: string, exponent: number, alternate: boolean): string {
-  const point = exponent + 1;
-  if (point <= 0) return "0." + "0".repeat(-point) + digits;
-  if (point >= digits.length) return digits + "0".repeat(point - digits.length) + (alternate ? "." : "");
-  return digits.slice(0, point) + "." + digits.slice(point);
-}
-
-function formatDecimalExponent(exponent: number, uppercase: boolean): string {
-  const sign = exponent >= 0 ? "+" : "-";
-  return (uppercase ? "E" : "e") + sign + Math.abs(exponent).toString().padStart(2, "0");
-}
-
-function shortestDecimal(value: number): { readonly digits: string; readonly exponent: number } {
-  const [mantissa = "0", exponentText = "0"] = value.toExponential().toLowerCase().split("e");
-  const digits = mantissa.replace(".", "").replace(/^0+/u, "").replace(/0+$/u, "") || "0";
-  return { digits, exponent: Number(exponentText) };
-}
-
-function roundFloatToSignificant(value: number, precision: number): { readonly digits: string; readonly exponent: number } {
-  let exponent = decimalExponent(value);
-  const scale = precision - 1 - exponent;
-  let digits = roundFloatAtDecimalScale(value, scale).toString();
-  if (digits.length > precision) {
-    exponent += digits.length - precision;
-    digits = digits.slice(0, precision);
-  } else {
-    digits = digits.padStart(precision, "0");
-  }
-  return { digits, exponent };
-}
-
-function decimalExponent(value: number): number {
-  if (value === 0) return 0;
-  const parts = float64Parts(value);
-  const exponent2 = parts.exponentBits === 0 ? -1074 : parts.exponentBits - 1023 - 52;
-  let numerator = parts.exponentBits === 0 ? parts.fraction : (1n << 52n) | parts.fraction;
-  let denominator = 1n;
-  if (exponent2 >= 0) numerator <<= BigInt(exponent2);
-  else denominator <<= BigInt(-exponent2);
-
-  let exponent10 = Math.floor(Math.log10(value));
-  while (compareFloatRatioWithPowerOfTen(numerator, denominator, exponent10) < 0) exponent10 -= 1;
-  while (compareFloatRatioWithPowerOfTen(numerator, denominator, exponent10 + 1) >= 0) exponent10 += 1;
-  return exponent10;
-}
-
-function compareFloatRatioWithPowerOfTen(numerator: bigint, denominator: bigint, exponent: number): number {
-  if (exponent >= 0) {
-    const threshold = denominator * (10n ** BigInt(exponent));
-    return numerator < threshold ? -1 : numerator > threshold ? 1 : 0;
-  }
-  const scaledNumerator = numerator * (10n ** BigInt(-exponent));
-  return scaledNumerator < denominator ? -1 : scaledNumerator > denominator ? 1 : 0;
-}
-
-function roundFloatAtDecimalScale(value: number, scale: number): bigint {
-  if (value === 0) return 0n;
-  const parts = float64Parts(value);
-  const exponent2 = parts.exponentBits === 0 ? -1074 : parts.exponentBits - 1023 - 52;
-  let numerator = parts.exponentBits === 0 ? parts.fraction : (1n << 52n) | parts.fraction;
-  let denominator = 1n;
-  if (exponent2 >= 0) numerator <<= BigInt(exponent2);
-  else denominator <<= BigInt(-exponent2);
-  if (scale >= 0) numerator *= 10n ** BigInt(scale);
-  else denominator *= 10n ** BigInt(-scale);
-
-  const rounded = numerator / denominator;
-  const remainder = numerator % denominator;
-  const comparison = remainder * 2n - denominator;
-  return comparison > 0n || (comparison === 0n && rounded % 2n === 1n) ? rounded + 1n : rounded;
-}
-
-function formatGoValue(value: unknown, context: GoPrintfContext): string {
-  if (value === null || value === undefined) return "<nil>";
-  if (context.typeOf(value) === "float64") return formatGoFloatValue(Number(value));
-  return context.formatValue(value);
-}
-
-function formatGoSyntaxValue(value: unknown, context: GoPrintfContext): string {
-  if (context.typeOf(value) === "string") {
-    const bytes = context.stringBytes?.(value);
-    return bytes ? formatQuotedBytes(bytes, defaultPrintfFlags) : quoteGoString(context.formatValue(value), false);
-  }
-  if (value === null || value === undefined) return "<nil>";
-  if (context.typeOf(value) === "time.Duration") return toBigInt(value, context).toString();
-  if (context.typeOf(value) === "uint8") return "0x" + toBigInt(value, context).toString(16);
-  if (context.typeOf(value) === "float64") return formatGoFloatValue(Number(value));
-  if (context.typeOf(value) === "int") return context.formatValue(value);
-  if (context.typeOf(value) === "int64") return context.formatValue(value);
-  if (Buffer.isBuffer(value)) return "[]byte{" + [...value].map((byte) => "0x" + byte.toString(16)).join(", ") + "}";
-  if (Array.isArray(value)) return "[]" + context.typeOf(value).slice(2) + "{" + value.map((item) => formatGoSyntaxValue(item, context)).join(", ") + "}";
-  if (value instanceof Map) {
-    const entries = [...value.entries()].sort(([left], [right]) => compareUtf8(String(left), String(right)));
-    return "map[string]interface {}{" + entries.map(([key, item]) => quoteGoString(String(key), false) + ":" + formatGoSyntaxValue(item, context)).join(", ") + "}";
-  }
-  if (isRecordLike(value)) {
-    return "map[string]interface {}{" + Object.keys(value).sort(compareUtf8).map((key) => quoteGoString(key, false) + ":" + formatGoSyntaxValue(value[key], context)).join(", ") + "}";
-  }
-  return context.formatValue(value);
-}
-
-function quoteGoString(value: string, asciiOnly: boolean): string {
-  let quoted = '"';
-  for (const character of value) {
-    const codePoint = character.codePointAt(0) ?? 0;
-    if (character === "\\") quoted += "\\\\";
-    else if (character === '"') quoted += '\\"';
-    else if (codePoint === 7) quoted += "\\a";
-    else if (character === "\b") quoted += "\\b";
-    else if (character === "\f") quoted += "\\f";
-    else if (character === "\n") quoted += "\\n";
-    else if (character === "\r") quoted += "\\r";
-    else if (character === "\t") quoted += "\\t";
-    else if (character === "\v") quoted += "\\v";
-    else if (codePoint < 0x20 || codePoint === 0x7f) quoted += "\\x" + codePoint.toString(16).padStart(2, "0");
-    else if (asciiOnly && codePoint > 0x7e) quoted += goUnicodeEscape(codePoint);
-    else if (!isGoPrintableRune(codePoint)) quoted += goUnicodeEscape(codePoint);
-    else quoted += character;
-  }
-  return quoted + '"';
-}
-
-function formatQuotedString(value: string, flags: PrintfFlags): string {
-  if (flags.alternate && !/[\u0000-\u001f\u007f]/u.test(value) && !value.includes(String.fromCharCode(96))) {
-    const delimiter = String.fromCharCode(96);
-    return delimiter + value + delimiter;
-  }
-  return quoteGoString(value, flags.plus);
-}
-
-function quoteGoRune(value: string, asciiOnly = false): string {
-  let quoted = "'";
-  for (const character of value) {
-    const codePoint = character.codePointAt(0) ?? 0;
-    if (character === "\\") quoted += "\\\\";
-    else if (character === "'") quoted += "\\'";
-    else if (codePoint === 7) quoted += "\\a";
-    else if (character === "\b") quoted += "\\b";
-    else if (character === "\f") quoted += "\\f";
-    else if (character === "\n") quoted += "\\n";
-    else if (character === "\r") quoted += "\\r";
-    else if (character === "\t") quoted += "\\t";
-    else if (character === "\v") quoted += "\\v";
-    else if (codePoint < 0x20 || codePoint === 0x7f) quoted += "\\x" + codePoint.toString(16).padStart(2, "0");
-    else if (asciiOnly && codePoint > 0x7e) quoted += goUnicodeEscape(codePoint);
-    else if (!isGoPrintableRune(codePoint)) quoted += goUnicodeEscape(codePoint);
-    else quoted += character;
-  }
-  return quoted + "'";
-}
-
-function formatQuotedRune(value: string, flags: PrintfFlags): string {
-  return quoteGoRune(value, flags.plus);
-}
-
-function integerToRune(value: bigint): string {
-  return value >= 0n && value <= 0x10ffffn && !(value >= 0xd800n && value <= 0xdfffn)
-    ? String.fromCodePoint(Number(value))
-    : "�";
-}
-
-function isGoPrintableRune(codePoint: number): boolean {
-  if (codePoint === 0x20) return true;
-  const character = String.fromCodePoint(codePoint);
-  return isGoUnicode17Letter(character) || isGoUnicode17Mark(character) || isGoUnicode17Number(character) ||
-    isGoUnicode17Punctuation(character) || isGoUnicode17Symbol(character);
-}
-
-function formatQuotedBytes(value: Buffer, flags: PrintfFlags): string {
-  let output = '"';
-  let index = 0;
-  while (index < value.length) {
-    const first = value[index] ?? 0;
-    if (first < 0x80) {
-      output += quoteGoString(String.fromCharCode(first), flags.plus).slice(1, -1);
-      index += 1;
-      continue;
+  private printMap(value: GoMap, type: GoType, verb: string, depth: number): void {
+    const { output } = this;
+    if (this.sharpV && type.isNil) {
+      output.push(`${type.name}(nil)`);
+      return;
     }
-    const length = first >= 0xc2 && first <= 0xdf ? 2 : first >= 0xe0 && first <= 0xef ? 3 : first >= 0xf0 && first <= 0xf4 ? 4 : 0;
-    const candidate = length > 0 ? value.subarray(index, index + length) : Buffer.alloc(0);
-    let decoded = "";
-    try {
-      if (candidate.length === length) decoded = new TextDecoder("utf-8", { fatal: true }).decode(candidate);
-    } catch {
-      decoded = "";
+    output.push(this.sharpV ? `${type.name}{` : "map[");
+    for (const [index, key] of sortedKeys(value).entries()) {
+      if (index > 0) output.push(this.sharpV ? ", " : " ");
+      this.printString(key, verb);
+      output.push(":");
+      this.printItem(value[key], type.element ?? anyType, verb, depth);
     }
-    if (decoded !== "" && Buffer.from(decoded, "utf8").equals(candidate)) {
-      output += quoteGoString(decoded, flags.plus).slice(1, -1);
-      index += length;
-    } else {
-      output += "\\x" + first.toString(16).padStart(2, "0");
-      index += 1;
+    output.push(this.sharpV ? "}" : "]");
+  }
+
+  private printStruct(value: unknown, type: GoType, verb: string, depth: number): void {
+    const { output } = this;
+    if (this.sharpV) output.push(type.name);
+    output.push("{");
+    const fields = value instanceof GoStruct ? value.fields : {};
+    for (const [index, field] of (type.fields ?? []).entries()) {
+      if (index > 0) output.push(this.sharpV ? ", " : " ");
+      if (this.sharpV || this.plusV) output.push(field.name, ":");
+      this.printItem(fields[field.name], field.type, verb, depth);
+    }
+    output.push("}");
+  }
+
+  /** Addresses mean nothing here, so they are all the same. */
+  private printPointer(value: unknown, type: GoType, verb: string): void {
+    if (!["map", "slice", "ptr", "func"].includes(type.kind) || !"vpbodxX".includes(verb)) this.reportVerb(value, type, verb);
+    else if (type.isNil) this.pad(verb === "v" ? "<nil>" : "0x0");
+    else this.pad("0xc000000000");
+  }
+
+  private reportVerb(value: unknown, type: GoType | undefined, verb: string): void {
+    this.isReporting = true;
+    this.output.push(`%!${verb}(`);
+    if (type) {
+      this.output.push(type.name, "=");
+      this.print(value, type, "v", 0);
+    } else this.output.push("<nil>");
+    this.output.push(")");
+    this.isReporting = false;
+  }
+
+  private printString(value: string, verb: string): void {
+    if (verb === "v" && this.sharpV || verb === "q") this.printQuoted(value);
+    else if (verb === "v" || verb === "s") this.pad(this.truncate(value));
+    else if (verb === "x" || verb === "X") this.printHexadecimal(goStringToBytes(value), verb);
+    else this.reportVerb(value, typeOf(value), verb);
+  }
+
+  private printQuoted(value: string): void {
+    const text = this.truncate(value);
+    this.pad(this.sharp && canBackquote(text) ? `\`${text}\`` : quoteGoString(text, this.plus));
+  }
+
+  private printHexadecimal(bytes: Uint8Array, verb: "x" | "X"): void {
+    const count = Math.min(bytes.length, this.precision ?? Infinity);
+    const prefix = this.sharp ? "0x" : "";
+    const parts = Array.from(bytes.subarray(0, count), (byte) => byte.toString(16).padStart(2, "0"));
+    const text = count === 0 ? "" : prefix + parts.join(this.space ? ` ${prefix}` : "");
+    this.pad(verb === "X" ? text.toUpperCase() : text);
+  }
+
+  private printInteger(value: bigint | GoInteger, verb: string): void {
+    const number = toBigInt(value);
+    const isUnsignedValue = isUnsigned(value);
+    switch (verb) {
+      case "v": case "d":
+        if (this.sharpV && isUnsignedValue) this.withSharp(true, () => { this.padInteger(number, 16, verb); });
+        else this.padInteger(number, 10, verb);
+        return;
+      case "b": return this.padInteger(number, 2, verb);
+      case "o": case "O": return this.padInteger(number, 8, verb);
+      case "x": case "X": return this.padInteger(number, 16, verb);
+      case "c": return this.pad(toCharacter(number));
+      case "q": return this.pad(quoteGoRune(toCharacter(number).codePointAt(0) ?? 0, this.plus));
+      case "U": return this.printCodePoint(BigInt.asUintN(64, number));
+      default: this.reportVerb(value, typeOf(value), verb);
     }
   }
-  return output + '"';
-}
 
-function goUnicodeEscape(codePoint: number): string {
-  if (codePoint <= 0xffff) return "\\u" + codePoint.toString(16).padStart(4, "0");
-  return "\\U" + codePoint.toString(16).padStart(8, "0");
-}
-
-function formatMismatch(verb: string, value: unknown, width: number | undefined, precision: number | undefined, flags: PrintfFlags, context: GoPrintfContext): string {
-  if (context.typeOf(value) === "<nil>") return "%!" + verb + "(<nil>)";
-  if (verb === "s" && isIntegerArgument(value, context)) {
-    return "%!" + verb + "(" + context.typeOf(value) + "=" + formatInteger("d", value, width, precision, flags, context) + ")";
+  private withSharp(sharp: boolean, action: () => void): void {
+    const before = this.sharp;
+    this.sharp = sharp;
+    action();
+    this.sharp = before;
   }
-  let rendered = truncateString(formatGoValue(value, context), precision);
-  if (width !== undefined) {
-    const padding = Math.max(0, width - [...rendered].length);
-    if (padding > 0) rendered = flags.left ? rendered + " ".repeat(padding) : (flags.zero ? "0" : " ").repeat(padding) + rendered;
+
+  private padInteger(value: bigint, base: number, verb: string): void {
+    let digits = (value < 0n ? -value : value).toString(base);
+    if (verb === "X") digits = digits.toUpperCase();
+    const sign = value < 0n ? "-" : this.plus ? "+" : this.space ? " " : "";
+    if (this.precision !== undefined) {
+      if (this.precision === 0 && value === 0n) {
+        this.output.push(" ".repeat(this.width ?? 0));
+        return;
+      }
+      digits = digits.padStart(this.precision, "0");
+    } else if (this.zero && !this.minus && this.width !== undefined) digits = digits.padStart(this.width - sign.length, "0");
+    if (this.sharp) {
+      if (base === 2) digits = `0b${digits}`;
+      else if (base === 8 && !digits.startsWith("0")) digits = `0${digits}`;
+      else if (base === 16) digits = (verb === "X" ? "0X" : "0x") + digits;
+    }
+    if (verb === "O") digits = `0o${digits}`;
+    this.padWithSpaces(sign + digits);
   }
-  return "%!" + verb + "(" + context.typeOf(value) + "=" + rendered + ")";
-}
 
-function truncateString(value: string, precision: number | undefined): string {
-  return precision === undefined ? value : [...value].slice(0, precision).join("");
-}
-
-function padString(value: string, width: number | undefined, left: boolean): string {
-  if (width === undefined) return value;
-  const padding = Math.max(0, width - [...value].length);
-  return left ? value + " ".repeat(padding) : " ".repeat(padding) + value;
-}
-
-function toBigInt(value: unknown, context?: GoPrintfContext): bigint {
-  if (typeof value === "bigint") return value;
-  if (value !== null && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    if (typeof record.value === "bigint") return record.value;
-    if (typeof record.nanoseconds === "bigint") return record.nanoseconds;
-    if (context?.typeOf(value) === "int64" || context?.typeOf(value) === "time.Duration") return BigInt(Math.trunc(Number(value)));
+  private printCodePoint(value: bigint): void {
+    const digits = value.toString(16).toUpperCase().padStart(Math.max(4, this.precision ?? 0), "0");
+    const character = this.sharp && value <= 0x10ffffn ? String.fromCodePoint(Number(value)) : "";
+    const isPrintable = character !== "" && !(value >= 0xd800n && value <= 0xdfffn) && isGoUnicode17Printable(character);
+    this.padWithSpaces(`U+${digits}${isPrintable ? ` '${character}'` : ""}`);
   }
-  return BigInt(Math.trunc(Number(value)));
+
+  private printFloat(value: number, verb: string): void {
+    if (verb === "v") this.padFloat(value, "g", -1);
+    else if (["b", "g", "G", "x", "X"].includes(verb)) this.padFloat(value, verb as GoFloatFormat, -1);
+    else if (["f", "e", "E", "F"].includes(verb)) this.padFloat(value, verb === "F" ? "f" : verb as GoFloatFormat, 6);
+    else this.reportVerb(value, typeOf(value), verb);
+  }
+
+  private printComplex(value: GoComplex, verb: string): void {
+    if (!"vbgGxXfFeE".includes(verb)) {
+      this.reportVerb(value, typeOf(value), verb);
+      return;
+    }
+    const before = this.plus;
+    this.output.push("(");
+    this.printFloat(value.real, verb);
+    this.plus = true;
+    this.printFloat(value.imaginary, verb);
+    this.output.push("i)");
+    this.plus = before;
+  }
+
+  private padFloat(value: number, format: GoFloatFormat, defaultPrecision: number): void {
+    const precision = this.precision ?? defaultPrecision;
+    const text = formatGoFloat(value, format, precision).replace(/^\+/u, "");
+    const isNegative = text.startsWith("-");
+    let number = isNegative ? text.slice(1) : text;
+    const sign = isNegative ? "-" : this.space && !this.plus ? " " : "+";
+    if (!Number.isFinite(value)) {
+      const showsSign = Number.isNaN(value) ? this.space || this.plus : isNegative || this.space || this.plus;
+      this.padWithSpaces((showsSign ? sign : "") + (Number.isNaN(value) || showsSign ? number : `+${number}`));
+      return;
+    }
+    if (this.sharp && format !== "b") number = this.keepZeros(number, format, precision);
+    if (!this.plus && sign === "+") {
+      this.pad(number);
+      return;
+    }
+    if (this.zero && !this.minus && this.width !== undefined) number = number.padStart(this.width - 1, "0");
+    this.pad(sign + number);
+  }
+
+  /** With the flag "#" a number keeps its decimal point and the zeros at its end. */
+  private keepZeros(number: string, format: GoFloatFormat, precision: number): string {
+    const isHexadecimal = format === "x" || format === "X";
+    const start = number.search(isHexadecimal ? /p/iu : /e/iu);
+    const tail = start < 0 ? "" : number.slice(start);
+    let mantissa = start < 0 ? number : number.slice(0, start);
+    let missing = ["g", "G", "x"].includes(format) ? precision === -1 ? 6 : precision : 0;
+    missing -= mantissa.replace(".", "").replace(/^0+/u, "").length;
+    if (!mantissa.includes(".")) {
+      if (mantissa === "0") missing -= 1;
+      mantissa += ".";
+    }
+    return mantissa + "0".repeat(Math.max(0, missing)) + tail;
+  }
+
+  /** The precision limits the number of characters. */
+  private truncate(value: string): string {
+    return this.precision === undefined || value.length <= this.precision ? value : Array.from(value).slice(0, this.precision).join("");
+  }
+
+  private pad(text: string): void {
+    this.padWith(text, this.zero && !this.minus ? "0" : " ");
+  }
+
+  private padWithSpaces(text: string): void {
+    this.padWith(text, " ");
+  }
+
+  private padWith(text: string, character: string): void {
+    const missing = this.width === undefined ? 0 : this.width - Array.from(text).length;
+    if (missing <= 0) this.output.push(text);
+    else if (this.minus) this.output.push(text, " ".repeat(missing));
+    else this.output.push(character.repeat(missing), text);
+  }
 }
 
-function isRecordLike(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value) && !(value instanceof Map) && !Buffer.isBuffer(value) && !(value instanceof Date) && !(value instanceof Number);
+function toCharacter(value: bigint): string {
+  const isValid = value >= 0n && value <= 0x10ffffn && !(value >= 0xd800n && value <= 0xdfffn);
+  return isValid ? String.fromCodePoint(Number(value)) : "\ufffd";
 }

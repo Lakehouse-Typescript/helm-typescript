@@ -24,6 +24,7 @@ rendered Kubernetes manifests.
 
 - [Command line](docs/cli.md)
 - [TypeScript SDK](docs/sdk.md)
+- [Differences from Helm](docs/differences.md)
 
 ## Development
 
@@ -34,6 +35,11 @@ npm run typecheck
 npm test
 ```
 
+The tests compare helm-typescript with recordings of Helm 4.3.3.
+[test/fixtures/helm-v4.3.3](test/fixtures/helm-v4.3.3/README.md) describes them and how to
+record them again.
+
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](LICENSE). [LICENSES](LICENSES/README.md) lists the Go projects
+whose code was ported.

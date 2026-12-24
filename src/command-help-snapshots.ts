@@ -1,47 +1,13 @@
 import { readFileSync } from "node:fs";
-import { getHelmEnvironment } from "./environment.js";
-import { parseGoFloat32 } from "./go-float.js";
+import type { CommandPath } from "./cli-commands.js";
+import { getDefaultColorMode, getHelmEnvironment } from "./environment.js";
+import { parseGoFloat } from "./go-float.js";
 import { defaultKeyringPath } from "./keyring-path.js";
 
-const commandAliases: Readonly<Record<string, string>> = {
-  dep: "dependency",
-  dependencies: "dependency",
-  fetch: "pull",
-  hist: "history",
-  inspect: "show",
-  ls: "list",
-  remove: "uninstall",
-  rm: "uninstall",
-  un: "uninstall",
-};
-
-const subcommandAliases: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  dependency: { up: "update" },
-  plugin: { add: "install", ls: "list", rm: "uninstall", remove: "uninstall", up: "update" },
-  repo: { ls: "list", rm: "remove", up: "update" },
-};
-
-export function getCommandHelpSnapshot(commandName: string, arguments_: readonly string[]): string | undefined {
-  const normalizedArguments = [...arguments_];
-  const lastArgument = normalizedArguments.at(-1);
-  if (lastArgument === "--help" || lastArgument === "-h") normalizedArguments.pop();
-
-  const normalizedCommand = Object.hasOwn(commandAliases, commandName) ? commandAliases[commandName] ?? commandName : commandName;
-  const aliases = Object.hasOwn(subcommandAliases, normalizedCommand) ? subcommandAliases[normalizedCommand] : undefined;
-  const subcommand = normalizedArguments[0];
-  if (aliases && subcommand !== undefined && Object.hasOwn(aliases, subcommand)) {
-    normalizedArguments[0] = aliases[subcommand] ?? subcommand;
-  }
-  const keyParts = [normalizedCommand, ...normalizedArguments];
-  if (keyParts.some((part) => !/^[a-z][a-z0-9-]*$/u.test(part))) return undefined;
-
-  let help: string;
-  try {
-    help = readFileSync(new URL(`./command-help/${keyParts.join("-")}.txt`, import.meta.url), "utf8");
-  } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return undefined;
-    throw error;
-  }
+/** Reads the help text that Helm prints for a command, with the defaults of this environment. */
+export function readCommandHelp(commandPath: CommandPath | "help"): string {
+  const fileName = `${commandPath.replaceAll(" ", "-")}.txt`;
+  let help = readFileSync(new URL(`./command-help/${fileName}`, import.meta.url), "utf8");
 
   const environment = getHelmEnvironment();
   const replacements: ReadonlyArray<readonly [string, string]> = [
@@ -61,14 +27,8 @@ export function getCommandHelpSnapshot(commandName: string, arguments_: readonly
   help = qps === undefined
     ? help.replaceAll(" (default 31.4159)", "")
     : help.replaceAll("(default 31.4159)", `(default ${qps})`);
-  help = help.replaceAll('default "never"', `default ${JSON.stringify(colorModeDefault())}`);
+  help = help.replaceAll('default "never"', `default ${JSON.stringify(getDefaultColorMode())}`);
   return help;
-}
-
-export function colorModeDefault(): string {
-  if (process.env.NO_COLOR) return "never";
-  const color = process.env.HELM_COLOR?.toLowerCase();
-  return color !== undefined && ["never", "auto", "always"].includes(color) ? color : "auto";
 }
 
 function environmentValue(environment: Readonly<Record<string, string>>, name: string): string {
@@ -82,7 +42,7 @@ function qpsHelpDefault(): string | undefined {
   let value = 0;
   if (raw !== undefined) {
     try {
-      value = parseGoFloat32(raw);
+      value = parseGoFloat(raw, 32);
     } catch {
       value = 0;
     }

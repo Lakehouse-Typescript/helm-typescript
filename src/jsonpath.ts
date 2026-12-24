@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import { compareUtf8 } from "./string-order.js";
+import { sortKeys } from "./go-json.js";
 
 type Selector =
   | { readonly kind: "field"; readonly key: string }
@@ -623,13 +623,7 @@ function formatJsonPathValue(value: unknown): Buffer {
   if (number) return Buffer.from(String(number.value), "utf8");
   if (value === undefined) return Buffer.from("null", "utf8");
   if (value === null || typeof value === "number" || typeof value === "boolean") return Buffer.from(String(value), "utf8");
-  return Buffer.from(JSON.stringify(sortJsonObject(value)), "utf8");
-}
-
-function sortJsonObject(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortJsonObject);
-  if (!isRecord(value)) return value;
-  return Object.fromEntries(Object.keys(value).sort(compareUtf8).map((key) => [key, sortJsonObject(value[key])]));
+  return Buffer.from(JSON.stringify(sortKeys(value)), "utf8");
 }
 
 function deepEqual(left: unknown, right: unknown): boolean {
@@ -639,7 +633,7 @@ function deepEqual(left: unknown, right: unknown): boolean {
     return leftString !== undefined && rightString !== undefined && leftString.equals(rightString);
   }
   if (Object.is(left, right)) return true;
-  return JSON.stringify(sortJsonObject(left)) === JSON.stringify(sortJsonObject(right));
+  return JSON.stringify(sortKeys(left)) === JSON.stringify(sortKeys(right));
 }
 
 function isJsonPathString(value: unknown): value is string | JsonPathByteString {

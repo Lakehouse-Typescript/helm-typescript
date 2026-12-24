@@ -1,62 +1,52 @@
-import { runHelmReleaseOperation } from "./error-definitions.js";
-import { isRecord } from "./record.js";
-import { HelmKubernetesObjectApi } from "./kubernetes-object-api.js";
-import { KubernetesObjectApi, VersionApi } from "@kubernetes/client-node";
+import { assertCompleteChart, warnIfDeprecated } from "./chart-checks.js";
 import type { HelmChart } from "./chart.js";
-import { getHelmEnvironment } from "./environment.js";
-import { coalesceChartValues, getRenderedChartNotes, renderChart, renderChartAsync } from "./render.js";
-import { formatHelmReleaseOutput } from "./release-status.js";
-import { validateChartSchemas } from "./schema.js";
-import type { HelmPostRenderer } from "./plugins.js";
-import { fetchKubernetesOpenApiV2, validateKubernetesResources } from "./kubernetes-openapi.js";
+import { addMissingValues, processChartDependencies } from "./chart-values.js";
+import { ReleaseCleanupError, ReleaseNotFoundError, runHelmReleaseOperation } from "./error-definitions.js";
+import { errorMessage, withErrorPrefix } from "./go-errors.js";
+import { quoteGoString } from "./go-quote.js";
+import { formatGoLocalTime } from "./go-timestamp.js";
+import { checkUpdateSettings, deleteResources, updateResources, type UpdateSettings } from "./kubernetes-apply.js";
+import { isSameResource, type KubernetesObjects, type KubernetesResource } from "./kubernetes-resources.js";
+import { createWaiter } from "./kubernetes-wait.js";
+import { getReleaseValues } from "./release-get.js";
+import { runHooks } from "./release-hooks.js";
+import type { InstallChartOptions } from "./release-install.js";
+import { assertReleaseName } from "./release-names.js";
+import { findExistingResources, markOwnership } from "./release-ownership.js";
 import {
-  applyResource,
-  createKubernetesLookup,
-  executeReleaseHookEvent,
-  findMissingDependencies,
-  formatInstallOutput,
-  formatLocalTimestamp,
-  hideSecretDocuments,
-  parseResources,
-  readResource,
-  resolveHelmWaitStrategy,
-  postRenderReleaseChart,
-  toReleaseChart,
-  validateReleaseName,
-  waitForResources,
-  withReleaseMetadata,
-  type InstallChartOptions,
-} from "./release-install.js";
-import {
-  createHelmKubeConfig,
-  getHelmKubeApiVersions,
-  getKubernetesServerVersion,
-  getHelmKubeGroups,
-  getHelmKubeRateLimitOptions,
-  getHelmKubeRequestRateLimiter,
-  installHelmKubeTransport,
-  KubernetesReleaseStorage,
-  type HelmReleaseStorageOptions,
-  type HelmReleaseStorageRecord,
-  type HelmStoredRelease,
-  type HelmStoredReleaseChart,
-  type HelmStoredReleaseHook,
-  type WritableReleaseStorage,
-} from "./release-storage.js";
-import { mergeUserValues } from "./values.js";
-import { withoutReleaseSignal } from "./release-signals.js";
+  createRevision, getApplyMethod, getFailure, getHistoryMaximum, getHookSettings, planRendering, readClusterFacts, resolveServerSideApply,
+  type ServerSideApplySetting,
+} from "./release-plan.js";
+import { getUserLabels, validateReleaseLabels, type HelmStoredRelease } from "./release-record.js";
+import { createNoDeployedReleasesError, type ActiveRelease, type ReleaseRecords } from "./release-records.js";
+import { renderRelease } from "./release-render.js";
+import { rollBack } from "./release-rollback.js";
+import { ReleaseSession } from "./release-session.js";
+import { formatReleaseReport } from "./release-status.js";
+import { KubernetesReleaseStorage, type WritableReleaseStorage } from "./release-storage.js";
 import type { Values } from "./yaml.js";
 
-export interface UpgradeChartOptions extends Omit<InstallChartOptions, "releaseName" | "serverSideApply"> {
+type SharedOptions = Omit<
+  InstallChartOptions,
+  "releaseName" | "nameTemplate" | "generateName" | "chartReference" | "replace" | "createNamespace" | "skipCrds" | "kubeVersion" | "serverSideApply" | "rollbackOnFailure"
+>;
+
+export interface UpgradeChartOptions extends SharedOptions {
   readonly releaseName: string;
-  readonly serverSideApply?: boolean | "auto";
+  /** Lets the server work out the changes. With "auto", the default, the release stays with the way that it was made. */
+  readonly serverSideApply?: ServerSideApplySetting;
+  /** Keeps the values of the last revision, also those that came from its chart, and adds the given ones. */
   readonly reuseValues?: boolean;
+  /** Starts from the values of the chart, even if no values are given. */
   readonly resetValues?: boolean;
+  /** Starts from the values of the chart, and adds those that the user gave to the last revision, and then the given ones. */
   readonly resetThenReuseValues?: boolean;
+  /** Deletes objects that a failed upgrade created. */
   readonly cleanupOnFail?: boolean;
-  readonly forceReplace?: boolean;
+  /** Goes back to the last revision that worked when the upgrade fails. */
+  readonly rollbackOnFailure?: boolean;
+  /** How many revisions are kept. Zero means all. The default is ten. */
   readonly historyMax?: number;
-  readonly output?: "table" | "json" | "yaml";
 }
 
 export interface UpgradeChartResult {
@@ -64,392 +54,235 @@ export interface UpgradeChartResult {
   readonly output: string;
 }
 
-const systemLabels = new Set(["name", "owner", "status", "version", "createdAt", "modifiedAt"]);
-
+/** Brings a release to a new chart, or to new values. */
 export async function upgradeRelease(
   chart: HelmChart,
   options: UpgradeChartOptions,
   storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
 ): Promise<UpgradeChartResult> {
-  return runHelmReleaseOperation("upgrade", options.signal, () => upgradeReleaseInternal(chart, options, storage));
+  return runHelmReleaseOperation("upgrade", options.signal, async () => {
+    const session = new ReleaseSession(options, storage);
+    assertCompleteChart(chart);
+    warnIfDeprecated(chart, session.log);
+    const release = await upgrade(session, chart, options);
+    const report = formatReleaseReport(release, options);
+    const isTable = (options.output ?? "table") === "table";
+    return { release, output: isTable ? `Release ${quoteGoString(release.name)} has been upgraded. Happy Helming!\n${report}` : report };
+  });
 }
 
-async function upgradeReleaseInternal(
-  chart: HelmChart,
-  options: UpgradeChartOptions,
-  storage: WritableReleaseStorage = new KubernetesReleaseStorage(),
-): Promise<UpgradeChartResult> {
-  options.signal?.throwIfAborted();
-  if (chart.metadata.type && chart.metadata.type !== "application") throw new Error(`${chart.metadata.type} charts are not installable`);
-  const missingDependencies = findMissingDependencies(chart);
-  if (missingDependencies.length > 0) {
-    throw new Error(`an error occurred while checking for chart dependencies. You may need to run 'helm dependency build' to fetch missing dependencies: found in Chart.yaml, but missing in charts/ directory: ${missingDependencies.join(", ")}`);
-  }
+/** The objects that an upgrade is about. */
+interface UpgradeResources {
+  /** Those of the last revision, and others that the release takes over. */
+  readonly originals: readonly KubernetesResource[];
+  readonly targets: readonly KubernetesResource[];
+}
 
-  const releaseName = options.releaseName;
-  const namespace = options.namespace ?? (getHelmEnvironment(options).HELM_NAMESPACE || "default");
-  const dryRun = options.dryRun ?? "none";
-  const kubeConfig = createHelmKubeConfig({ ...options, namespace });
-  const versionApi = kubeConfig.makeApiClient(VersionApi);
-  installHelmKubeTransport(versionApi, { groups: getHelmKubeGroups(options), ...getHelmKubeRateLimitOptions(options) });
-  const reachableKubeVersion = await getKubernetesServerVersion(versionApi, kubeConfig);
-  const clusterApiVersions = await getHelmKubeApiVersions(kubeConfig, {
-    groups: getHelmKubeGroups(options),
-    ...getHelmKubeRateLimitOptions(options),
-  });
-  let objectApi: KubernetesObjectApi | undefined;
-  if (dryRun !== "client") {
-    objectApi = HelmKubernetesObjectApi.makeApiClient(kubeConfig);
-    installHelmKubeTransport(objectApi, { groups: getHelmKubeGroups(options), ...getHelmKubeRateLimitOptions(options) });
-  }
-  const clusterKubeVersion = reachableKubeVersion;
-  validateReleaseName(releaseName);
-  validateLabels(options.labels ?? {});
-  const historyMax = options.historyMax ?? Number(getHelmEnvironment(options).HELM_MAX_HISTORY ?? "10");
-  if (!Number.isSafeInteger(historyMax) || historyMax < 0) throw new Error("history maximum must be a non-negative integer");
+async function upgrade(session: ReleaseSession, chart: HelmChart, options: UpgradeChartOptions): Promise<HelmStoredRelease> {
+  const { releaseName: name, dryRun = "none", labels = {} } = options;
+  const { log, records } = session;
+  const historyMax = getHistoryMaximum(options);
+  await session.checkReachable();
+  assertReleaseName(name);
   if (options.hideSecret && dryRun === "none") throw new Error("hiding Kubernetes secrets requires a dry-run mode");
-  const matchingReleases = (await storage.list({ ...options, namespace }))
-    .filter((release) => release.name === releaseName && release.namespace === namespace)
-    .sort((left, right) => right.revision - left.revision);
-  const latestRelease = matchingReleases[0];
-  if (!latestRelease) throw new Error(`"${releaseName}" has no deployed releases`);
-  if (latestRelease.status.startsWith("pending-")) throw new Error("another operation (install/upgrade/rollback) is in progress");
-  if (latestRelease.status === "uninstalled") throw new Error(`"${releaseName}" has no deployed releases`);
+  log.debug("preparing upgrade", ["name", name]);
+  const last = await findLastRelease(records, name);
+  const original = last.status === "deployed" ? last : await findDeployedRelease(records, last);
+  const { namespace } = original;
 
-  const currentRelease = matchingReleases.find((release) => release.status === "deployed") ??
-    (latestRelease.status === "failed" || latestRelease.status === "superseded" ? latestRelease : undefined);
-  if (!currentRelease) throw new Error(`"${releaseName}" has no deployed releases`);
-
-  const suppliedValues = structuredClone(options.values ?? {});
-  let values = suppliedValues;
-  let renderChartInput = chart;
-  if (options.resetValues) {
-    values = suppliedValues;
-  } else if (options.reuseValues) {
-    const oldChart = currentRelease.chart as unknown as HelmChart | undefined;
-    const oldValues = oldChart ? coalesceChartValues(oldChart, currentRelease.config ?? {}) : currentRelease.config ?? {};
-    values = mergeUserValues(currentRelease.config ?? {}, suppliedValues);
-    renderChartInput = { ...chart, values: oldValues };
-  } else if (options.resetThenReuseValues) {
-    values = mergeUserValues(currentRelease.config ?? {}, suppliedValues);
-  } else if (Object.keys(suppliedValues).length === 0 && Object.keys(currentRelease.config ?? {}).length > 0) {
-    values = structuredClone(currentRelease.config ?? {});
-  }
-
-  const computedValues = coalesceChartValues(renderChartInput, values);
-  const schemaError = options.skipSchemaValidation ? undefined : validateChartSchemas(renderChartInput, computedValues);
-  if (schemaError) throw new Error(schemaError);
-
-  const revision = latestRelease.revision + 1;
-  const kubeVersion = options.kubeVersion ?? clusterKubeVersion;
-  const renderOptions = {
-    name: releaseName,
-    namespace,
-    revision,
-    isUpgrade: true,
-    values,
-    ...(kubeVersion === undefined ? {} : { kubeVersion }),
-    ...(clusterApiVersions === undefined ? {} : { serverApiVersions: clusterApiVersions }),
-  };
-  const rendered = await renderChart(renderChartInput, {
-    ...renderOptions,
-    ...(options.enableDNS ? { enableDNS: true } : {}),
-    ...(objectApi ? { lookup: createKubernetesLookup(objectApi) } : {}),
+  const { chart: usedChart, values } = combineValues(session, chart, original, options);
+  const processed = processChartDependencies(usedChart, values, options);
+  const revision = last.revision + 1;
+  const { lookup, ...facts } = await readClusterFacts(session);
+  const canLookUp = lookup !== undefined && dryRun !== "client";
+  const { prepared, settings } = planRendering(
+    processed, values, { name, namespace, revision, isUpgrade: true }, { ...facts, ...(canLookUp ? { lookup } : {}) }, options,
+  );
+  const rendered = await renderRelease(prepared, settings);
+  validateReleaseLabels(labels);
+  const isServerSide = resolveServerSideApply(options.serverSideApply, last.applyMethod);
+  log.debug("determined release apply method", ["server_side_apply", isServerSide], ["previous_release_apply_method", last.applyMethod ?? ""]);
+  const release = createRevision(prepared.chart, rendered, {
+    name, namespace, revision, config: values,
+    ...(original.firstDeployed === undefined ? {} : { firstDeployed: original.firstDeployed }),
+    lastDeployed: formatGoLocalTime(new Date()),
+    status: "pending-upgrade", description: "Preparing upgrade", applyMethod: getApplyMethod(isServerSide),
+    // The label value "null" removes a label.
+    labels: Object.fromEntries(Object.entries({ ...getUserLabels(last.labels), ...labels }).filter(([, value]) => value !== "null")),
   });
-  const { manifest: renderedManifest, hooks: renderedHooks } = await postRenderReleaseChart(rendered, options.postRenderer);
-  const manifest = options.hideSecret ? hideSecretDocuments(renderedManifest) : renderedManifest;
-  const hooks = renderedHooks.map((hook) => options.hideSecret && typeof hook.manifest === "string"
-    ? { ...hook, manifest: hideSecretDocuments(hook.manifest) }
-    : hook);
-  const notes = getRenderedChartNotes(rendered, renderChartInput.metadata.name, options.renderSubchartNotes);
-  const timestamp = formatLocalTimestamp(new Date());
-  const serverSideApply = options.serverSideApply === "auto" || options.serverSideApply === undefined
-    ? latestRelease.applyMethod === "ssa"
-    : options.serverSideApply;
-  if (options.forceConflicts && !serverSideApply) throw new Error("forceConflicts enabled when serverSideApply disabled");
-  if (options.forceReplace && (serverSideApply || options.forceConflicts)) throw new Error("forceReplace cannot be used with serverSideApply or forceConflicts");
-
-  const releaseRecord: HelmReleaseStorageRecord = {
-    name: releaseName,
-    namespace,
-    revision,
-    status: "pending-upgrade",
-    firstDeployed: currentRelease.firstDeployed ?? timestamp,
-    lastDeployed: timestamp,
-    description: "Preparing upgrade",
-    chart: toReleaseChart(renderChartInput),
-    config: values,
-    manifest,
-    ...(notes === "" ? {} : { notes }),
-    ...(hooks.length === 0 ? {} : { hooks }),
-    applyMethod: serverSideApply ? "ssa" : "csa",
-    labels: mergeReleaseLabels(latestRelease.labels, options.labels ?? {}),
-  };
-  let activeRecord = releaseRecord;
-  let storageCreated = false;
-  const createdResources: Record<string, unknown>[] = [];
-
-  const previousResources = parseResources(currentRelease.manifest ?? "");
-  const targetResources = parseResources(manifest).map((resource) => withReleaseMetadata(resource, releaseName, namespace));
-  const previousKeys = new Set(previousResources.map((resource) => releaseResourceKey(resource, namespace)));
-  const previousByKey = new Map(previousResources.map((resource) => [releaseResourceKey(resource, namespace), resource]));
-  const targetKeys = new Set(targetResources.map((resource) => releaseResourceKey(resource, namespace)));
-  const serverDryRun = dryRun === "server";
-
-  if (objectApi) {
-    if (!options.disableOpenApiValidation) {
-      validateKubernetesResources(targetResources, await fetchKubernetesOpenApiV2({ ...options, namespace }));
-    }
-    for (const resource of targetResources) {
-      const existing = await readResource(objectApi, resource);
-      if (existing && !previousKeys.has(releaseResourceKey(resource, namespace)) && !options.takeOwnership) {
-        checkOwnership(existing, releaseName, namespace);
-      }
-      if (serverDryRun) await applyUpgradeResource(objectApi, resource, options, serverSideApply, true, existing, previousByKey.get(releaseResourceKey(resource, namespace)));
-    }
-  }
+  log.debug("performing update", ["name", name]);
+  const resources = await locateResources(session, original, release, options.takeOwnership);
   if (dryRun !== "none") {
-    const dryRecord: HelmReleaseStorageRecord = { ...releaseRecord, description: "Dry run complete" };
-    const release = toStoredRelease(dryRecord);
-    return { release, output: formatUpgradeOutput(release, manifest, true, options) };
+    log.debug("dry run for release", ["name", name]);
+    return { ...release, description: options.description || "Dry run complete" };
   }
+  const updateSettings: UpdateSettings = {
+    isServerSide,
+    forcesConflicts: options.forceConflicts === true,
+    replacesObjects: options.forceReplace === true,
+    // Fields that Helm set with patches of its own would otherwise conflict with those that the server sets now.
+    upgradesFieldManager: isServerSide && original.applyMethod !== "ssa",
+  };
+  checkUpdateSettings(updateSettings);
+  log.debug("creating upgraded release", ["name", name]);
+  await records.create(release, historyMax);
+  const problem = await changeObjects(session, original, release, resources, updateSettings, options);
+  if (problem !== undefined) throw await failUpgrade(session, release, problem, options);
 
-  await pruneReleaseHistoryBeforeCreate(storage, matchingReleases, releaseName, historyMax, { ...options, namespace });
-  await storage.create(releaseRecord, { ...options, namespace });
-  storageCreated = true;
+  // The work is done, so the result counts even if the caller cancels now.
+  const { records: finalRecords } = session.withoutSignal();
+  await finalRecords.record({ ...original, status: "superseded" });
+  release.status = "deployed";
+  release.description = options.description || "Upgrade complete";
+  log.debug("updating status for upgraded release", ["name", name]);
+  await finalRecords.update(release);
+  return release;
+}
+
+async function findLastRelease(records: ReleaseRecords, name: string): Promise<HelmStoredRelease> {
+  let last: HelmStoredRelease;
   try {
-    if (objectApi && kubeConfig) {
-      if (!options.disableHooks) {
-        activeRecord = await executeReleaseHookEvent(objectApi, "pre-upgrade", activeRecord, { ...options, namespace, serverSideApply }, storage);
-      }
-      for (const resource of targetResources) {
-        const existing = await readResource(objectApi, resource);
-        if (existing && !previousKeys.has(releaseResourceKey(resource, namespace)) && !options.takeOwnership) {
-          checkOwnership(existing, releaseName, namespace);
-        }
-        if (!existing) createdResources.push(resource);
-        await applyUpgradeResource(objectApi, resource, options, serverSideApply, false, existing, previousByKey.get(releaseResourceKey(resource, namespace)));
-      }
-      for (const resource of previousResources) {
-        if (targetKeys.has(releaseResourceKey(resource, namespace))) continue;
-        const existing = await readResource(objectApi, resource);
-        if (!existing || releaseResourceHasKeepPolicy(existing)) continue;
-        await objectApi.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, undefined, "Background");
-      }
-      if (options.wait !== undefined || options.rollbackOnFailure) {
-        await waitForResources(
-          objectApi,
-          targetResources,
-          options.timeoutMs ?? 300_000,
-          options.waitForJobs === true,
-          resolveHelmWaitStrategy(options.wait, options.rollbackOnFailure),
-          kubeConfig,
-          getHelmKubeRequestRateLimiter(options),
-          options.signal,
-        );
-      }
-      if (!options.disableHooks) {
-        activeRecord = await executeReleaseHookEvent(objectApi, "post-upgrade", activeRecord, { ...options, namespace, serverSideApply }, storage);
-      }
-    }
-
-    const supersededRecord = previousRecord(currentRelease, "superseded");
-    await storage.update(supersededRecord, { ...options, namespace });
-    const deployedRecord: HelmReleaseStorageRecord = {
-      ...activeRecord,
-      status: "deployed",
-      description: options.description || "Upgrade complete",
-    };
-    await storage.update(deployedRecord, { ...options, namespace });
-    const release = toStoredRelease(deployedRecord);
-    return { release, output: formatUpgradeOutput(release, manifest, false, options) };
+    last = await records.getLast(name);
   } catch (error) {
-    if (storageCreated) {
-      const failedRecord: HelmReleaseStorageRecord = {
-        ...activeRecord,
-        status: "failed",
-        description: `Upgrade "${releaseName}" failed: ${errorMessage(error)}`,
-      };
-      try {
-        await storage.update(failedRecord, { ...withoutReleaseSignal(options), namespace });
-      } catch {
-        // Preserve the upgrade error when release status cannot be updated.
-      }
-    }
-    if (objectApi && options.cleanupOnFail) {
-      for (const resource of createdResources) {
-        try {
-          await objectApi.delete(resource as Parameters<KubernetesObjectApi["delete"]>[0], undefined, undefined, undefined, undefined, "Background");
-        } catch {
-          // Keep the upgrade error as the primary failure.
-        }
-      }
-    }
-    if (options.rollbackOnFailure && !options.signal?.aborted) {
-      const previousSuccessfulRelease = matchingReleases
-        .filter((release) => release.status === "deployed" || release.status === "superseded")
-        .sort((left, right) => right.revision - left.revision)[0];
-      if (!previousSuccessfulRelease) {
-        throw new Error(`unable to find a previously successful release when attempting to rollback. original upgrade error: ${errorMessage(error)}`);
-      }
-      try {
-        const { description: _description, ...rollbackOptions } = options;
-        const { rollbackRelease } = await import("./release-rollback.js");
-        await rollbackRelease({
-          ...rollbackOptions,
-          releaseName,
-          namespace,
-          revision: previousSuccessfulRelease.revision,
-          wait: true,
-        }, storage);
-      } catch (rollbackError) {
-        throw new Error(`an error occurred while rolling back the release. original upgrade error: ${errorMessage(error)}: ${errorMessage(rollbackError)}`);
-      }
-      throw new Error(`release ${releaseName} failed, and has been rolled back due to rollback-on-failure being set: ${errorMessage(error)}`);
-    }
-    throw error;
+    throw error instanceof ReleaseNotFoundError ? createNoDeployedReleasesError(name) : error;
   }
+  if (last.status.startsWith("pending-")) throw new Error("another operation (install/upgrade/rollback) is in progress");
+  return last;
 }
 
-function toStoredRelease(record: HelmReleaseStorageRecord): HelmStoredRelease {
-  const chart = record.chart as HelmStoredReleaseChart | undefined;
-  const metadata = chart?.metadata ?? {};
-  return {
-    name: record.name,
-    namespace: record.namespace,
-    revision: record.revision,
-    status: record.status,
-    ...(record.firstDeployed === undefined ? {} : { firstDeployed: record.firstDeployed }),
-    ...(record.lastDeployed === undefined ? {} : { lastDeployed: record.lastDeployed }),
-    ...(record.deleted === undefined ? {} : { deleted: record.deleted }),
-    ...(typeof metadata.name === "string" ? { chartName: metadata.name } : {}),
-    ...(typeof metadata.version === "string" ? { chartVersion: metadata.version } : {}),
-    ...(typeof metadata.appVersion === "string" ? { appVersion: metadata.appVersion } : {}),
-    description: record.description ?? "",
-    ...(record.rollbackRevision === undefined ? {} : { rollbackRevision: record.rollbackRevision }),
-    ...(chart === undefined ? {} : { chart }),
-    ...(record.config === undefined ? {} : { config: record.config }),
-    ...(record.manifest === undefined ? {} : { manifest: record.manifest }),
-    ...(record.notes === undefined ? {} : { notes: record.notes }),
-    ...(record.hooks === undefined ? {} : { hooks: record.hooks.filter(isHook) }),
-    ...(record.applyMethod === undefined ? {} : { applyMethod: record.applyMethod }),
-    labels: record.labels,
-  };
+/** Finds the revision that is in the cluster. After failures, this can be an older one than the last. */
+async function findDeployedRelease(records: ReleaseRecords, last: HelmStoredRelease): Promise<HelmStoredRelease> {
+  const [deployed] = await records.getDeployed(last.name);
+  if (deployed !== undefined) return deployed;
+  if (last.status === "failed" || last.status === "superseded") return last;
+  throw createNoDeployedReleasesError(last.name);
 }
 
-function previousRecord(release: HelmStoredRelease, status: string): HelmReleaseStorageRecord {
-  return {
-    name: release.name,
-    namespace: release.namespace,
-    revision: release.revision,
-    status,
-    ...(release.firstDeployed === undefined ? {} : { firstDeployed: release.firstDeployed }),
-    ...(release.lastDeployed === undefined ? {} : { lastDeployed: release.lastDeployed }),
-    ...(release.deleted === undefined ? {} : { deleted: release.deleted }),
-    ...(release.description === undefined ? {} : { description: release.description }),
-    ...(release.rollbackRevision === undefined ? {} : { rollbackRevision: release.rollbackRevision }),
-    ...(release.chart === undefined ? {} : { chart: release.chart }),
-    ...(release.config === undefined ? {} : { config: release.config }),
-    ...(release.manifest === undefined ? {} : { manifest: release.manifest }),
-    ...(release.notes === undefined ? {} : { notes: release.notes }),
-    ...(release.hooks === undefined ? {} : { hooks: release.hooks }),
-    ...(release.applyMethod === undefined ? {} : { applyMethod: release.applyMethod }),
-    labels: userLabels(release.labels),
-  };
+function combineValues(
+  { log }: ReleaseSession,
+  chart: HelmChart,
+  original: HelmStoredRelease,
+  options: UpgradeChartOptions,
+): { readonly chart: HelmChart; readonly values: Values } {
+  const { values = {}, resetValues = false, reuseValues = false, resetThenReuseValues = false } = options;
+  const { config = {} } = original;
+  if (resetValues) log.debug("resetting values to the chart's original version");
+  else if (reuseValues) {
+    log.debug("reusing the old release's values");
+    return { chart: { ...chart, values: getReleaseValues(original, true) ?? {} }, values: addMissingValues(values, config, options) };
+  } else if (resetThenReuseValues) {
+    log.debug("merging values from old release to new values");
+    return { chart, values: addMissingValues(values, config, options) };
+  } else if (Object.keys(values).length === 0 && Object.keys(config).length > 0) {
+    log.debug("copying values from old release", ["name", original.name], ["version", original.revision]);
+    return { chart, values: config };
+  }
+  return { chart, values };
 }
 
-function formatUpgradeOutput(
+async function locateResources(
+  { namespace, objects }: ReleaseSession,
+  original: HelmStoredRelease,
   release: HelmStoredRelease,
-  manifest: string,
-  includeManifest: boolean,
+  takesOwnership = false,
+): Promise<UpgradeResources> {
+  const targets = await objects.build(release.manifest ?? "", namespace, { isNew: true });
+  const originals = await buildOriginals(objects, original.manifest ?? "", namespace);
+  markOwnership(targets, release);
+  const added = targets.filter((target) => !originals.some((resource) => isSameResource(resource, target) && resource.mapping.version === target.mapping.version));
+  const existing = await withErrorPrefix("unable to continue with update", () => findExistingResources(objects, added, release, { takesOwnership }));
+  return { originals: [...originals, ...existing], targets };
+}
+
+async function buildOriginals(objects: KubernetesObjects, manifest: string, namespace: string): Promise<KubernetesResource[]> {
+  try {
+    return await objects.build(manifest, namespace);
+  } catch (error) {
+    objects.signal?.throwIfAborted();
+    const problem = errorMessage(error);
+    const explanation = problem.includes('unable to recognize "": no matches for kind')
+      ? "current release manifest contains removed kubernetes api(s) for this kubernetes version and it is therefore unable to build the kubernetes objects for performing the diff. error from kubernetes"
+      : "unable to build kubernetes objects from current release manifest";
+    throw new Error(`${explanation}: ${problem}`, { cause: error });
+  }
+}
+
+/** What went wrong, and which objects are new. */
+interface UpgradeProblem {
+  readonly error: unknown;
+  readonly created: readonly KubernetesResource[];
+}
+
+async function changeObjects(
+  session: ReleaseSession,
+  original: HelmStoredRelease,
+  release: ActiveRelease,
+  { originals, targets }: UpgradeResources,
+  updateSettings: UpdateSettings,
   options: UpgradeChartOptions,
-): string {
-  if (options.output === "json" || options.output === "yaml") {
-    return formatHelmReleaseOutput(release, options.output);
-  }
-  return `Release "${release.name}" has been upgraded. Happy Helming!\n${formatInstallOutput(release, manifest, includeManifest, options.colorMode, options.hideNotes)}`;
-}
-
-export function releaseResourceKey(resource: Record<string, unknown>, defaultNamespace: string): string {
-  const metadata = isRecord(resource.metadata) ? resource.metadata : {};
-  const apiVersion = String(resource.apiVersion ?? "v1");
-  const separator = apiVersion.indexOf("/");
-  const group = separator < 0 ? "" : apiVersion.slice(0, separator);
-  return `${group}/${String(resource.kind ?? "")}/${String(metadata.namespace ?? defaultNamespace)}/${String(metadata.name ?? "")}`;
-}
-
-async function applyUpgradeResource(
-  api: KubernetesObjectApi,
-  resource: Record<string, unknown>,
-  options: UpgradeChartOptions,
-  serverSideApply: boolean,
-  dryRun: boolean,
-  existing?: Record<string, unknown>,
-  previous?: Record<string, unknown>,
-): Promise<void> {
-  await applyResource(api, resource, { ...options, serverSideApply }, dryRun, existing, previous);
-}
-
-export function releaseResourceHasKeepPolicy(resource: Record<string, unknown>): boolean {
-  const metadata = isRecord(resource.metadata) ? resource.metadata : {};
-  const annotations = isRecord(metadata.annotations) ? metadata.annotations : {};
-  return annotations["helm.sh/resource-policy"] === "keep";
-}
-
-function checkOwnership(resource: Record<string, unknown>, releaseName: string, namespace: string): void {
-  const metadata = isRecord(resource.metadata) ? resource.metadata : {};
-  const labels = isRecord(metadata.labels) ? metadata.labels : {};
-  const annotations = isRecord(metadata.annotations) ? metadata.annotations : {};
-  if (labels["app.kubernetes.io/managed-by"] === "Helm" &&
-    annotations["meta.helm.sh/release-name"] === releaseName &&
-    annotations["meta.helm.sh/release-namespace"] === namespace) return;
-  throw new Error(`${String(resource.kind ?? "resource")} "${String(metadata.name ?? "")}" exists and cannot be imported into the current release: invalid ownership metadata`);
-}
-
-function mergeReleaseLabels(current: Readonly<Record<string, string>>, desired: Readonly<Record<string, string>>): Record<string, string> {
-  const merged = userLabels(current);
-  for (const [name, value] of Object.entries(desired)) {
-    if (value === "null") delete merged[name];
-    else Object.defineProperty(merged, name, { value, writable: true, enumerable: true, configurable: true });
-  }
-  return merged;
-}
-
-function userLabels(labels: Readonly<Record<string, string>>): Record<string, string> {
-  return Object.fromEntries(Object.entries(labels).filter(([name]) => !systemLabels.has(name)));
-}
-
-function validateLabels(labels: Readonly<Record<string, string>>): void {
-  const reserved = Object.keys(labels).filter((name) => systemLabels.has(name));
-  if (reserved.length > 0) throw new Error(`user supplied labels contains system reserved label name. System labels: [${[...systemLabels].join(" ")}]`);
-}
-
-export async function pruneReleaseHistoryBeforeCreate(
-  storage: WritableReleaseStorage,
-  previousReleases: readonly HelmStoredRelease[],
-  releaseName: string,
-  maximum: number,
-  options: HelmReleaseStorageOptions,
-): Promise<void> {
-  if (maximum === 0) return;
-  const retainedBeforeCreate = maximum - 1;
-  const ordered = [...previousReleases].sort((left, right) => left.revision - right.revision);
-  const lastDeployedRevision = ordered.filter((release) => release.status === "deployed").at(-1)?.revision;
-  let remaining = ordered.length;
-  for (const release of ordered) {
-    if (remaining <= retainedBeforeCreate) break;
-    if (release.revision === lastDeployedRevision) continue;
-    await storage.delete(releaseName, release.revision, options);
-    remaining -= 1;
+): Promise<UpgradeProblem | undefined> {
+  const { log, objects } = session;
+  const settings = getHookSettings(options, updateSettings.isServerSide, options.rollbackOnFailure);
+  let created: readonly KubernetesResource[] = [];
+  try {
+    if (options.disableHooks) log.debug("upgrade hooks disabled", ["name", release.name]);
+    else await withErrorPrefix("pre-upgrade hooks failed", () => runHooks(session, release, "pre-upgrade", settings));
+    const result = await updateResources(objects, originals, targets, updateSettings, log);
+    created = result.created;
+    try {
+      if (result.error !== undefined) throw result.error;
+      await createWaiter(settings.waitStrategy, objects, log)
+        .waitUntilReady(targets, settings.timeoutMs, { includesJobs: options.waitForJobs === true });
+    } catch (error) {
+      if (!options.signal?.aborted) await session.records.record(original);
+      throw error;
+    }
+    if (!options.disableHooks) await withErrorPrefix("post-upgrade hooks failed", () => runHooks(session, release, "post-upgrade", settings));
+    return undefined;
+  } catch (error) {
+    return { error, created };
   }
 }
 
-function isHook(value: unknown): value is HelmStoredReleaseHook {
-  return typeof value === "object" && value !== null && !Array.isArray(value) &&
-    typeof (value as Record<string, unknown>).path === "string" && typeof (value as Record<string, unknown>).manifest === "string";
-}
+/** Records that an upgrade failed, and cleans up as far as the options ask for it. Returns the error to report. */
+async function failUpgrade(session: ReleaseSession, release: ActiveRelease, { error, created }: UpgradeProblem, options: UpgradeChartOptions): Promise<unknown> {
+  const { name } = release;
+  const { cause, problem } = getFailure(session, error);
+  const fail = (text: string): Error => new ReleaseCleanupError(text, { cause });
+  const { log } = session;
+  log.warn("upgrade failed", ["name", name], ["error", problem]);
+  release.status = "failed";
+  release.description = `Upgrade ${quoteGoString(name)} failed: ${problem}`;
+  const cleanUp = session.withoutSignal();
+  await cleanUp.records.record(release);
+  if (options.cleanupOnFail && created.length > 0) {
+    log.debug("cleanup on fail set", ["cleaning_resources", created.length]);
+    const problems = await deleteResources(cleanUp.objects, created, "Background", log);
+    if (problems.length > 0) {
+      return fail(`an error occurred while cleaning up resources. original upgrade error: ${problem}: unable to cleanup resources: ${problems.map(errorMessage).join(", ")}`);
+    }
+    log.debug("resource cleanup complete");
+  }
+  if (!options.rollbackOnFailure) return cause;
 
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  log.debug("Upgrade failed and rollback-on-failure is set, rolling back to previous successful release");
+  let history: readonly HelmStoredRelease[];
+  try {
+    history = await cleanUp.records.getHistory(name);
+  } catch (failure) {
+    return fail(`an error occurred while finding last successful release. original upgrade error: ${problem}: ${errorMessage(failure)}`);
+  }
+  const successful = history.findLast(({ status }) => status === "superseded" || status === "deployed");
+  if (successful === undefined) return fail(`unable to find a previously successful release when attempting to rollback. original upgrade error: ${problem}`);
+  const { waitStrategy, timeoutMs } = getHookSettings(options, true, true);
+  const { serverSideApply = "auto", waitForJobs = false, disableHooks = false, forceReplace = false, forceConflicts = false } = options;
+  try {
+    await rollBack(cleanUp, {
+      releaseName: name, revision: successful.revision, historyMax: 0,
+      wait: waitStrategy, timeoutMs, serverSideApply, waitForJobs, disableHooks, forceReplace, forceConflicts,
+    });
+  } catch (failure) {
+    return fail(`an error occurred while rolling back the release. original upgrade error: ${problem}: ${errorMessage(failure)}`);
+  }
+  return fail(`release ${name} failed, and has been rolled back due to rollback-on-failure being set: ${problem}`);
 }

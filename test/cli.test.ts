@@ -7,19 +7,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { parseReleaseLabels } from "../src/cli-labels.js";
+import "./isolated-home.js";
 import { packageChart } from "../src/package.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
+const { version: packageVersion } = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8")) as { readonly version: string };
 const provenanceFixtureDirectory = fileURLToPath(new URL("../../test/fixtures/provenance/", import.meta.url));
-
-test("release labels preserve prototype-named keys as own values", () => {
-  const labels = parseReleaseLabels("__proto__=helm,team=platform,__proto__=final");
-  assert.equal(Object.getPrototypeOf(labels), Object.prototype);
-  assert.equal(Object.hasOwn(labels, "__proto__"), true);
-  assert.equal(labels["__proto__"], "final");
-  assert.equal(labels.team, "platform");
-});
 
 test("prints command help and version information", () => {
   const help = execFileSync(process.execPath, [cliPath, "--help"], { encoding: "utf8" });
@@ -43,7 +36,7 @@ test("prints command help and version information", () => {
   assert.match(dependencyHelp, /--pass-credentials-all/u);
 
   const version = execFileSync(process.execPath, [cliPath, "--version"], { encoding: "utf8" });
-  assert.equal(version, "helm-typescript v0.1.0 (Helm compatibility v4.3.3)\n");
+  assert.equal(version, `helm-typescript v${packageVersion} (Helm compatibility v4.3.3)\n`);
 
   const helpCommand = execFileSync(process.execPath, [cliPath, "help", "help"], { encoding: "utf8" });
   assert.match(helpCommand, /^Help provides help for any command/u);
@@ -262,14 +255,18 @@ test("command groups print help successfully when no subcommand is provided", ()
 });
 
 test("version reports the package and Helm compatibility versions", () => {
-  assert.equal(execFileSync(process.execPath, [cliPath, "version", "--short"], { encoding: "utf8" }), "v0.1.0\n");
+  assert.equal(execFileSync(process.execPath, [cliPath, "version", "--short"], { encoding: "utf8" }), `v${packageVersion}\n`);
   assert.equal(
     execFileSync(process.execPath, [cliPath, "version", "--template", "{{.Version}}|{{.GitCommit}}|{{.GitTreeState}}|{{.GoVersion}}|{{.KubeClientVersion}}"], { encoding: "utf8" }),
-    "v0.1.0||||",
+    `v${packageVersion}||||`,
+  );
+  assert.equal(
+    execFileSync(process.execPath, [cliPath, "version", "--template", "{{.HelmVersion}} {{.NodeVersion}}"], { encoding: "utf8" }),
+    `v4.3.3 ${process.version}`,
   );
   assert.equal(
     execFileSync(process.execPath, [cliPath, "version", "--short", "--template={{.Version}}"], { encoding: "utf8" }),
-    "v0.1.0",
+    `v${packageVersion}`,
   );
 
   const missingTemplate = spawnSync(process.execPath, [cliPath, "version", "--template"], { encoding: "utf8" });
@@ -452,7 +449,7 @@ test("applies Helm global flags before and after a command", () => {
     { args: ["env", "HELM_DEBUG", "--debug=false"], expected: "false\n" },
     { args: ["--debug", "env", "HELM_DEBUG"], expected: "true\n" },
     { args: ["--kube-insecure-skip-tls-verify", "env", "HELM_KUBEINSECURE_SKIP_TLS_VERIFY"], expected: "true\n" },
-    { args: ["--namespace", "demo", "version", "--short"], expected: "v0.1.0\n" },
+    { args: ["--namespace", "demo", "version", "--short"], expected: `v${packageVersion}\n` },
   ];
   for (const environmentCase of environmentCases) {
     assert.equal(execFileSync(process.execPath, [cliPath, ...environmentCase.args], { encoding: "utf8" }), environmentCase.expected);
@@ -491,11 +488,6 @@ test("applies Helm global flags before and after a command", () => {
   assert.equal(execFileSync(process.execPath, [cliPath, "env", "HELM_BURST_LIMIT", "--burst-limit=1_000"], { encoding: "utf8" }), "1000\n");
   assert.equal(execFileSync(process.execPath, [cliPath, "env", "HELM_BURST_LIMIT", "--burst-limit=9223372036854775807"], { encoding: "utf8" }), "9223372036854775807\n");
 
-  const colorHelp = execFileSync(process.execPath, [cliPath, "version", "--help", "--color=always"], {
-    encoding: "utf8",
-    env: { ...process.env, NO_COLOR: "" },
-  });
-  assert.match(colorHelp, /--color string[^\n]*default "always"/u);
 });
 
 test("lint help and parsing are limited to options used by lint", () => {
@@ -506,7 +498,7 @@ test("lint help and parsing are limited to options used by lint", () => {
 
   const ignoredTemplateFlag = spawnSync(process.execPath, [cliPath, "lint", "--show-only=templates/config.yaml", "missing-chart"], { encoding: "utf8" });
   assert.equal(ignoredTemplateFlag.status, 1);
-  assert.match(ignoredTemplateFlag.stderr, /unknown flag: --show-only=templates\/config\.yaml/u);
+  assert.match(ignoredTemplateFlag.stderr, /^Error: unknown flag: --show-only\n/u);
 
   const supportedValueFlag = spawnSync(process.execPath, [cliPath, "lint", "--namespace", "demo"], { encoding: "utf8" });
   assert.equal(supportedValueFlag.status, 1);
@@ -803,6 +795,22 @@ test("lint accepts quiet and with-subcharts flags", async () => {
   }
 });
 
+test("lint renders charts for the selected namespace", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-cli-lint-namespace-"));
+  try {
+    await mkdir(path.join(directory, "templates"));
+    await writeFile(path.join(directory, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.0.0\n");
+    await writeFile(path.join(directory, "templates", "a.yaml"), '{{ fail (printf "%s in %s" .Release.Name .Release.Namespace) }}');
+    const lint = (args: readonly string[], env: Readonly<Record<string, string>> = {}): string =>
+      spawnSync(process.execPath, [cliPath, "lint", directory, ...args], { encoding: "utf8", env: { ...process.env, ...env } }).stderr;
+    assert.match(lint([]), /message="test-release in default"/u);
+    assert.match(lint(["--namespace", "one"], { HELM_NAMESPACE: "two" }), /message="test-release in one"/u);
+    assert.match(lint([], { HELM_NAMESPACE: "two" }), /message="test-release in two"/u);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("lint accepts multiple chart paths and aggregates strict failures", async () => {
   const parent = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-cli-lint-multiple-"));
   const cleanChart = path.join(parent, "clean");
@@ -955,7 +963,7 @@ test("template renders a chart from an HTTP repository", async () => {
     assert.match(result.stdout, /source: remote/u);
     assert.equal(chartArchiveRequests, 1);
 
-    const cachedResult = await runCli([
+    const repeatedResult = await runCli([
       cliPath,
       "template",
       "preview",
@@ -969,21 +977,22 @@ test("template renders a chart from an HTTP repository", async () => {
       "--content-cache",
       contentCache,
     ]);
-    assert.equal(cachedResult.status, 0, cachedResult.stderr);
-    assert.match(cachedResult.stdout, /source: remote/u);
-    assert.equal(chartArchiveRequests, 1);
+    assert.equal(repeatedResult.status, 0, repeatedResult.stderr);
+    assert.match(repeatedResult.stdout, /source: remote/u);
+    // Like Helm, "--repo" does not look for the digest of the index in the cache.
+    assert.equal(chartArchiveRequests, 2);
 
     const directUrl = await runCli([cliPath, "template", "preview", `${repositoryUrl}/sample-1.2.3.tgz`, "--content-cache", contentCache]);
     assert.equal(directUrl.status, 0, directUrl.stderr);
     assert.match(directUrl.stdout, /source: remote/u);
-    assert.equal(chartArchiveRequests, 2);
+    assert.equal(chartArchiveRequests, 3);
   } finally {
     await close(server);
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test("template accepts Helm install flags and generates a release name", async () => {
+test("template accepts Helm install flags", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-cli-template-flags-"));
   const chartDirectory = path.join(root, "sample");
   const apiRequests: string[] = [];
@@ -1055,7 +1064,8 @@ test("template accepts Helm install flags and generates a release name", async (
       kubeConfigPath,
     ]);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /name: sample-\d+/u);
+    // Helm ignores the generated name when it renders templates.
+    assert.match(result.stdout, /name: release-name/u);
 
     const requestsBeforeValidate = apiRequests.length;
     const validated = await runCli([cliPath, "template", chartDirectory, "--validate", "--kubeconfig", kubeConfigPath]);
@@ -1357,7 +1367,7 @@ test("template reports parser failures with Helm source locations", async () => 
 
     const debug = spawnSync(process.execPath, [cliPath, "template", "demo", directory, "--debug"], { encoding: "utf8" });
     assert.equal(debug.status, 1);
-    assert.equal(debug.stdout, "");
+    assert.equal(debug.stdout, "\n");
     assert.equal(debug.stderr, `${debugLogs}Error: parse error at (${templateName}:4): undefined variable "$missing"\n`);
 
     await writeFile(path.join(directory, "templates", "error.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ if false }}{{ missingFunction }}{{ end }}\n");

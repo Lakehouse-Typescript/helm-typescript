@@ -1,0 +1,73 @@
+$ helm install rel web --server-side=false
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> GET /apis/autoscaling/v1/namespaces/default/horizontalpodautoscalers/web -> 404
+> GET /apis/networking.k8s.io/v1/namespaces/default/networkpolicies/web -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"csa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml","templates/policy.yaml","templates/scaler.yaml"],"values":{"v":"v1"}},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/policy.yaml","# Source: web/templates/cm.yaml","# Source: web/templates/scaler.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> POST /apis/networking.k8s.io/v1/namespaces/default/networkpolicies?fieldManager=helm application/json {"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"web","namespace":"default"},"spec":{"ingress":[{"from":[{"podSelector":{"matchLabels":{"app":"x"}}}],"ports":[{"port":80,"protocol":"TCP"}]}],"podSelector":{}}} -> 201
+> POST /api/v1/namespaces/default/configmaps?fieldManager=helm application/json {"apiVersion":"v1","data":{"a":"x","gone":"z"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> POST /apis/autoscaling/v1/namespaces/default/horizontalpodautoscalers?fieldManager=helm application/json {"apiVersion":"autoscaling/v1","kind":"HorizontalPodAutoscaler","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"web","namespace":"default"},"spec":{"maxReplicas":3,"scaleTargetRef":{"apiVersion":"apps/v1","kind":"Deployment","name":"web"},"targetCPUUtilizationPercentage":80}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"csa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml","templates/policy.yaml","templates/scaler.yaml"],"values":{"v":"v1"}},"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/policy.yaml","# Source: web/templates/cm.yaml","# Source: web/templates/scaler.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm upgrade rel web --set v=v2
+exit 0
+  Release "rel" has been upgraded. Happy Helming!
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 2
+  DESCRIPTION: Upgrade complete
+  TEST SUITE: None
+> GET /apis/autoscaling/v2/namespaces/default/horizontalpodautoscalers/web -> 200
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-upgrade","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"csa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml","templates/policy.yaml","templates/scaler.yaml"],"values":{"v":"v1"}},"config":{"v":"v2"},"info":{"description":"Preparing upgrade","status":"pending-upgrade"},"manifest":["# Source: web/templates/policy.yaml","# Source: web/templates/cm.yaml","# Source: web/templates/scaler.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 201
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> GET /apis/networking.k8s.io/v1/namespaces/default/networkpolicies/web -> 200
+> GET /apis/networking.k8s.io/v1/namespaces/default/networkpolicies/web -> 200
+> GET /apis/networking.k8s.io/v1/namespaces/default/networkpolicies/web -> 200
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm application/strategic-merge-patch+json {"data":{"gone":null}} -> 200
+> GET /apis/autoscaling/v2/namespaces/default/horizontalpodautoscalers/web -> 200
+> GET /apis/autoscaling/v2/namespaces/default/horizontalpodautoscalers/web -> 200
+> PATCH /apis/autoscaling/v2/namespaces/default/horizontalpodautoscalers/web?fieldManager=helm application/strategic-merge-patch+json {"spec":{"targetCPUUtilizationPercentage":null}} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"superseded","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"csa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml","templates/policy.yaml","templates/scaler.yaml"],"values":{"v":"v1"}},"info":{"description":"Install complete","status":"superseded"},"manifest":["# Source: web/templates/policy.yaml","# Source: web/templates/cm.yaml","# Source: web/templates/scaler.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"csa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml","templates/policy.yaml","templates/scaler.yaml"],"values":{"v":"v1"}},"config":{"v":"v2"},"info":{"description":"Upgrade complete","status":"deployed"},"manifest":["# Source: web/templates/policy.yaml","# Source: web/templates/cm.yaml","# Source: web/templates/scaler.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 200
+
+$ helm rollback rel
+exit 0
+  Rollback was a success! Happy Helming!
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-rollback","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"csa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml","templates/policy.yaml","templates/scaler.yaml"],"values":{"v":"v1"}},"info":{"description":"Rollback to 1","rollback_revision":1,"status":"pending-rollback"},"manifest":["# Source: web/templates/policy.yaml","# Source: web/templates/cm.yaml","# Source: web/templates/scaler.yaml"],"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 201
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> GET /apis/networking.k8s.io/v1/namespaces/default/networkpolicies/web -> 200
+> GET /apis/networking.k8s.io/v1/namespaces/default/networkpolicies/web -> 200
+> GET /apis/networking.k8s.io/v1/namespaces/default/networkpolicies/web -> 200
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm application/strategic-merge-patch+json {"data":{"gone":"z"}} -> 200
+> GET /apis/autoscaling/v1/namespaces/default/horizontalpodautoscalers/web -> 200
+> GET /apis/autoscaling/v1/namespaces/default/horizontalpodautoscalers/web -> 200
+> PATCH /apis/autoscaling/v1/namespaces/default/horizontalpodautoscalers/web?fieldManager=helm application/strategic-merge-patch+json {"spec":{"targetCPUUtilizationPercentage":80}} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"superseded","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"csa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml","templates/policy.yaml","templates/scaler.yaml"],"values":{"v":"v1"}},"config":{"v":"v2"},"info":{"description":"Upgrade complete","status":"superseded"},"manifest":["# Source: web/templates/policy.yaml","# Source: web/templates/cm.yaml","# Source: web/templates/scaler.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"csa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml","templates/policy.yaml","templates/scaler.yaml"],"values":{"v":"v1"}},"info":{"description":"Rollback to 1","rollback_revision":1,"status":"deployed"},"manifest":["# Source: web/templates/policy.yaml","# Source: web/templates/cm.yaml","# Source: web/templates/scaler.yaml"],"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 200
+
+$ helm uninstall rel
+exit 0
+  release "rel" uninstalled
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"3"},"name":"sh.helm.release.v1.rel.v3"},"release":{"apply_method":"csa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml","templates/policy.yaml","templates/scaler.yaml"],"values":{"v":"v1"}},"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","rollback_revision":1,"status":"uninstalling"},"manifest":["# Source: web/templates/policy.yaml","# Source: web/templates/cm.yaml","# Source: web/templates/scaler.yaml"],"name":"rel","namespace":"default","version":3},"type":"helm.sh/release.v1"} -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> GET /apis/autoscaling/v1/namespaces/default/horizontalpodautoscalers/web -> 200
+> GET /apis/networking.k8s.io/v1/namespaces/default/networkpolicies/web -> 200
+> DELETE /apis/autoscaling/v1/namespaces/default/horizontalpodautoscalers/web application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /api/v1/namespaces/default/configmaps/one application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /apis/networking.k8s.io/v1/namespaces/default/networkpolicies/web application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v3 -> 200
+
+objects

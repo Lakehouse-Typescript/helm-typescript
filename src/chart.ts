@@ -1,12 +1,18 @@
+import { bytesToGoString } from "./go-string.js";
 import { isRecord } from "./record.js";
-import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, open, readFile, readdir, readlink, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readChartArchive, type ArchiveBudget } from "./archive.js";
-import { parseHelmVersion } from "./helm-version.js";
-import { isIgnored, parseIgnoreRules } from "./ignore.js";
-import { parseYamlDocument, parseYamlMap, type Values } from "./yaml.js";
-import { compareUtf8 } from "./string-order.js";
+import { detectContentType } from "./content-type.js";
+import { decodeHelmYaml, goAnyList, goBool, goString, goStringList, goStringMap, goTime, type GoStructType, type GoType } from "./go-decode.js";
 import { sanitizeGoUnicode17 } from "./go-unicode.js";
+import { goBaseName } from "./go-path.js";
+import { quoteGoString } from "./go-quote.js";
+import { formatHelmLog } from "./helm-log.js";
+import { tryParseVersion } from "./go-semver.js";
+import { isIgnored, parseIgnoreRules } from "./ignore.js";
+import { compareUtf8 } from "./string-order.js";
+import { parseHelmValues, type Values } from "./yaml.js";
 
 export const MAX_CHART_BYTES = 300 * 1024 * 1024;
 export const MAX_CHART_FILES = 50_000;
@@ -87,246 +93,292 @@ export interface HelmChart {
 }
 
 export interface LoadChartOptions {
+  /** The limit for all files together. The default is `MAX_CHART_BYTES`. */
   readonly maxBytes?: number;
+  /** The limit for the number of files. The default is `MAX_CHART_FILES`. */
   readonly maxFiles?: number;
   readonly validateMetadata?: boolean;
+  /**
+   * Also load charts whose apiVersion Helm does not know. Commands that only read a chart, such as
+   * `helm show`, accept them; commands that install or package a chart do not.
+   */
+  readonly anyApiVersion?: boolean;
   readonly onWarning?: (message: string) => void;
 }
 
-export async function loadChart(directory: string, options: LoadChartOptions = {}): Promise<HelmChart> {
-  const root = path.resolve(directory);
-  const rootStats = await stat(root);
+const utf8Bom = Buffer.from([0xef, 0xbb, 0xbf]);
+
+interface ChartFiles {
+  readonly raw: Map<string, Buffer>;
+  readonly modTimes: Map<string, Date>;
+  readonly modTimesNanoseconds: Map<string, bigint>;
+}
+
+interface LoadContext {
+  readonly budget: ArchiveBudget;
+  readonly validateMetadata: boolean;
+  /** v3 charts have no requirements.yaml: Helm treats it as an ordinary file there. */
+  readonly defaultApiVersion: "v1" | "v3";
+  readonly onWarning: (message: string) => void;
+}
+
+/** Loads a chart directory or archive the way Helm does, and reports problems with Helm's wording. */
+export async function loadChart(chartPath: string, options: LoadChartOptions = {}): Promise<HelmChart> {
+  const root = path.resolve(chartPath);
+  const rootStats = await stat(chartPath);
 
   const maxBytes = options.maxBytes ?? MAX_CHART_BYTES;
-  const maxFiles = options.maxFiles ?? MAX_CHART_FILES;
-  const validateMetadata = options.validateMetadata ?? true;
+  const maxEntries = options.maxFiles ?? MAX_CHART_FILES;
   const onWarning = options.onWarning ?? ((message: string) => process.stderr.write(message));
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("maxBytes must be a positive safe integer");
-  if (!Number.isSafeInteger(maxFiles) || maxFiles < 1) throw new Error("maxFiles must be a positive safe integer");
-  const budget: ArchiveBudget = { maxBytes, maxEntries: maxFiles, bytesRead: 0, entriesRead: 0 };
+  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) throw new Error("maxFiles must be a positive safe integer");
+  const budget: ArchiveBudget = { maxBytes, maxEntries, bytesRead: 0, entriesRead: 0 };
+  const context = (apiVersion: string): LoadContext => ({
+    budget,
+    validateMetadata: options.validateMetadata ?? true,
+    defaultApiVersion: apiVersion === "v3" && !options.anyApiVersion ? "v3" : "v1",
+    onWarning,
+  });
+
   if (rootStats.isFile()) {
-    const rawModTimes = new Map<string, Date>();
-    const rawModTimesNanoseconds = new Map<string, bigint>();
-    const raw = await readChartArchive(root, { maxBytes, maxEntries: maxFiles, budget, modTimes: rawModTimes, modTimesNanoseconds: rawModTimesNanoseconds });
-    return assembleChart(root, raw, rawModTimes, rawModTimesNanoseconds, budget, 0, validateMetadata, onWarning);
+    await checkArchiveType(chartPath, root);
+    let files: ChartFiles;
+    try {
+      files = await readArchiveFiles(root, budget);
+    } catch (error) {
+      if (errorText(error) === "gzip: invalid header") {
+        throw new Error(`file '${chartPath}' does not appear to be a valid chart file (details: ${errorText(error)})`, { cause: error });
+      }
+      throw options.anyApiVersion ? error : new Error("unable to load chart archive", { cause: error });
+    }
+    const chartFile = files.raw.get("Chart.yaml");
+    if (!chartFile && !options.anyApiVersion) throw new Error("unable to detect chart version, no Chart.yaml found");
+    const apiVersion = chartFile && !options.anyApiVersion ? detectApiVersion(chartFile) : "";
+    return assembleChart(root, files, context(apiVersion), 0);
   }
   if (!rootStats.isDirectory()) throw new Error(`chart path ${root} must be a directory or chart archive`);
 
-  const chartMetadataPath = path.join(root, "Chart.yaml");
-  try {
-    await lstat(chartMetadataPath);
-  } catch (error) {
-    if (isMissingFile(error)) {
-      throw new Error(`unable to detect chart at ${chartMetadataPath}: open ${chartMetadataPath}: no such file or directory`, { cause: error });
+  let apiVersion = "";
+  if (!options.anyApiVersion) {
+    const metadataPath = path.join(root, "Chart.yaml");
+    let source: Buffer;
+    try {
+      source = await readFile(metadataPath);
+    } catch (error) {
+      if (!isMissingFile(error)) throw error;
+      throw new Error(`unable to detect chart at ${metadataPath}: open ${metadataPath}: no such file or directory`, { cause: error });
     }
-    throw error;
+    apiVersion = detectApiVersion(source);
   }
+  return assembleChart(await realpath(root), await readDirectoryFiles(root, budget, onWarning), context(apiVersion), 0);
+}
 
-  const rootRealPath = await realpath(root);
-  const raw = new Map<string, Buffer>();
-  const rawModTimes = new Map<string, Date>();
-  const rawModTimesNanoseconds = new Map<string, bigint>();
+/** Explains a wrong file, such as a values file that was given in place of a chart. */
+async function checkArchiveType(name: string, filePath: string): Promise<void> {
+  const file = await open(filePath);
+  // Go looks at the whole buffer, so a shorter file ends in zero bytes.
+  const start = Buffer.alloc(512);
+  try {
+    await file.read(start, 0, start.length, 0);
+  } finally {
+    await file.close();
+  }
+  if (start[0] === 0x1f && start[1] === 0x8b && start[2] === 0x08) return;
+  if (/\.ya?ml$/u.test(name)) throw new Error(`file '${name}' seems to be a YAML file, but expected a gzipped archive`);
+  throw new Error(`file '${name}' does not appear to be a gzipped archive; got '${detectContentType(start)}'`);
+}
 
-  const ignoreFile = path.join(rootRealPath, ".helmignore");
+function detectApiVersion(source: Buffer): string {
+  const metadata = decodeChartYaml(source, { kind: "struct", name: "chartBase", type: "loader.chartBase", fields: { apiVersion: goString } });
+  const apiVersion = String(metadata.apiVersion ?? "");
+  if (!["", "v1", "v2", "v3"].includes(apiVersion)) throw new Error("unsupported chart version");
+  return apiVersion;
+}
+
+async function readArchiveFiles(source: string | Buffer, budget: ArchiveBudget): Promise<ChartFiles> {
+  const modTimes = new Map<string, Date>();
+  const modTimesNanoseconds = new Map<string, bigint>();
+  const raw = await readChartArchive(source, { maxBytes: budget.maxBytes, maxEntries: budget.maxEntries, budget, modTimes, modTimesNanoseconds });
+  return { raw, modTimes, modTimesNanoseconds };
+}
+
+async function readDirectoryFiles(root: string, budget: ArchiveBudget, onWarning: (message: string) => void): Promise<ChartFiles> {
+  const files: ChartFiles = { raw: new Map(), modTimes: new Map(), modTimesNanoseconds: new Map() };
   let rules: ReturnType<typeof parseIgnoreRules> = [];
   try {
-    rules = parseIgnoreRules(await readFile(ignoreFile, "utf8"));
+    rules = parseIgnoreRules(await readFile(path.join(root, ".helmignore"), "utf8"));
   } catch (error) {
     if (!isMissingFile(error)) throw error;
   }
   rules.push(...parseIgnoreRules("templates/.?*"));
 
-  async function visit(directoryPath: string, ancestors: ReadonlySet<string>): Promise<void> {
-    const resolved = await realpath(directoryPath);
-    if (ancestors.has(resolved)) throw new Error(`chart contains a symbolic link cycle at ${directoryPath}`);
-    const nextAncestors = new Set([...ancestors, resolved]);
-    const entries = await readdir(directoryPath, { withFileTypes: true });
-    entries.sort((left, right) => compareUtf8(left.name, right.name));
+  async function visit(directory: string, parentName: string, ancestors: readonly string[]): Promise<void> {
+    const resolved = await realpath(directory);
+    if (ancestors.includes(resolved)) throw new Error(`chart contains a symbolic link cycle at ${directory}`);
+    const names = await readdir(directory);
+    names.sort(compareUtf8);
 
-    for (const entry of entries) {
-      const absolutePath = path.join(directoryPath, entry.name);
-      const name = path.relative(rootRealPath, absolutePath).split(path.sep).join("/");
-      let fileStats = await lstat(absolutePath, { bigint: true });
-      if (fileStats.isSymbolicLink()) {
-        onWarning(`found symbolic link in chart: ${name}\n`);
-        fileStats = await stat(absolutePath, { bigint: true });
+    for (const entry of names) {
+      const filePath = path.join(directory, entry);
+      const name = `${parentName}${entry}`;
+      let stats = await lstat(filePath, { bigint: true });
+      if (stats.isSymbolicLink()) {
+        let target: string;
+        try {
+          target = await realpath(filePath);
+        } catch (error) {
+          if (!isMissingFile(error)) throw error;
+          throw new Error(`error evaluating symlink ${filePath}: lstat ${await firstMissingPath(filePath)}: no such file or directory`, { cause: error });
+        }
+        onWarning(formatHelmLog("INFO", "found symbolic link in path. Contents of linked file included and used", [["path", filePath], ["resolved", target]]));
+        stats = await stat(filePath, { bigint: true });
       }
-
-      if (isIgnored(name, fileStats.isDirectory(), rules)) {
-        if (fileStats.isDirectory()) continue;
+      if (isIgnored(name, stats.isDirectory(), rules)) continue;
+      if (stats.isDirectory()) {
+        await visit(filePath, `${name}/`, [...ancestors, resolved]);
         continue;
       }
-
-      if (fileStats.isDirectory()) {
-        await visit(absolutePath, nextAncestors);
-        continue;
-      }
-      if (!fileStats.isFile()) {
-        throw new Error(`chart contains unsupported file type ${name}`);
-      }
+      if (!stats.isFile()) throw new Error(`cannot load irregular file ${filePath} as it has file mode type bits set`);
 
       budget.entriesRead += 1;
-      if (budget.entriesRead > maxFiles) throw new Error(`chart contains more than ${maxFiles} files`);
-      budget.bytesRead += Number(fileStats.size);
-      if (budget.bytesRead > maxBytes) throw new Error(`chart exceeds the ${maxBytes}-byte size limit`);
-
-      const data = await readFile(absolutePath);
-      raw.set(name, data.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? data.subarray(3) : data);
-      rawModTimesNanoseconds.set(name, fileStats.mtimeNs);
-      rawModTimes.set(name, new Date(Number(fileStats.mtimeNs / 1_000_000n)));
+      if (budget.entriesRead > budget.maxEntries) throw new Error(`chart contains more than ${budget.maxEntries} files`);
+      budget.bytesRead += Number(stats.size);
+      if (budget.bytesRead > budget.maxBytes) {
+        throw new Error(`error reading ${name}: chart exceeds maximum decompressed size of ${budget.maxBytes} bytes`);
+      }
+      const data = await readFile(filePath);
+      files.raw.set(name, data.subarray(0, 3).equals(utf8Bom) ? data.subarray(3) : data);
+      files.modTimesNanoseconds.set(name, stats.mtimeNs);
+      files.modTimes.set(name, new Date(Number(stats.mtimeNs / 1_000_000n)));
     }
   }
 
-  await visit(rootRealPath, new Set());
-  return assembleChart(rootRealPath, raw, rawModTimes, rawModTimesNanoseconds, budget, 0, validateMetadata, onWarning);
+  await visit(root, "", []);
+  return files;
+}
+
+/** Finds the first part of a broken link's target that does not exist, which is what Go reports. */
+async function firstMissingPath(linkPath: string): Promise<string> {
+  let current = linkPath;
+  for (let links = 0; links < 255; links += 1) {
+    const parts = current.split(path.sep);
+    let followed = false;
+    for (let index = 1; index <= parts.length; index += 1) {
+      const prefix = parts.slice(0, index).join(path.sep) || path.sep;
+      let stats;
+      try {
+        stats = await lstat(prefix);
+      } catch {
+        return prefix;
+      }
+      if (!stats.isSymbolicLink()) continue;
+      current = path.join(path.resolve(path.dirname(prefix), await readlink(prefix)), ...parts.slice(index));
+      followed = true;
+      break;
+    }
+    if (!followed) break;
+  }
+  return current;
+}
+
+/** Names the dependencies that Chart.yaml asks for but that are not in the charts directory. */
+export function findMissingDependencies(chart: HelmChart): string[] {
+  const names = new Set(chart.dependencies.map(({ metadata }) => metadata.name));
+  return (chart.metadata.dependencies ?? []).map(({ name }) => name).filter((name) => !names.has(name));
+}
+
+/** Rejects a chart whose dependencies were not downloaded. */
+export function checkDependencies(chart: HelmChart): void {
+  const missing = findMissingDependencies(chart);
+  if (missing.length > 0) throw new Error(`found in Chart.yaml, but missing in charts/ directory: ${missing.join(", ")}`);
+}
+
+/** Helm reads v3 charts, but does not install or package them yet. */
+export function checkChartApiVersion(chart: HelmChart): void {
+  if (chart.metadata.apiVersion === "v3") throw new Error("invalid chart apiVersion");
 }
 
 export function isMissingChartMetadataError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return error.message.endsWith(": Chart.yaml is missing") ||
+  return error.message === "Chart.yaml file is missing" ||
+    error.message === "unable to detect chart version, no Chart.yaml found" ||
     error.message.startsWith("unable to detect chart at ") && isMissingFile(error.cause);
 }
 
-async function assembleChart(
-  chartPath: string,
-  raw: Map<string, Buffer>,
-  rawModTimes: ReadonlyMap<string, Date>,
-  rawModTimesNanoseconds: ReadonlyMap<string, bigint>,
-  budget: ArchiveBudget,
-  depth: number,
-  shouldValidateMetadata: boolean,
-  onWarning: (message: string) => void,
-): Promise<HelmChart> {
+async function assembleChart(chartPath: string, chartFiles: ChartFiles, context: LoadContext, depth: number): Promise<HelmChart> {
+  const { raw } = chartFiles;
   if (depth > 30) throw new Error("chart dependency depth exceeds the maximum of 30");
-  const chartFile = raw.get("Chart.yaml");
-  if (!chartFile) throw new Error(`unable to detect chart at ${chartPath}: Chart.yaml is missing`);
 
-  const parsedMetadata = parseYamlDocument(chartFile.toString("utf8"), "Chart.yaml");
-  if (!isRecord(parsedMetadata)) throw new Error("cannot load Chart.yaml: expected a mapping");
-  const metadata = { ...parsedMetadata } as ChartMetadata;
-  if (!metadata.apiVersion) metadata.apiVersion = "v1";
-  if (typeof metadata.version === "number" || typeof metadata.version === "boolean") metadata.version = String(metadata.version);
-  else if (metadata.version === null) metadata.version = "";
-  if (typeof metadata.appVersion === "number" || typeof metadata.appVersion === "boolean") metadata.appVersion = String(metadata.appVersion);
+  let metadata: ChartMetadata | undefined;
+  const metadataSource = raw.get("Chart.yaml");
+  if (metadataSource) {
+    metadata = decodeChartYaml(metadataSource, metadataType) as ChartMetadata;
+    if (!metadata.apiVersion) metadata.apiVersion = context.defaultApiVersion;
+  }
 
   let lock: ChartLock | undefined;
-  const legacyDependencyFiles = new Set<string>();
-  const metadataFields = new Set([
-    "name", "home", "sources", "version", "description", "keywords", "maintainers", "apiVersion", "condition",
-    "tags", "appVersion", "deprecated", "annotations", "kubeVersion", "dependencies", "type", "icon",
-  ]);
-  for (const [name, data] of raw) {
-    if (name === "Chart.lock") {
-      lock = parseChartLock(data, name);
-    } else if (name === "requirements.lock") {
-      if (metadata.apiVersion !== "v1") {
-        onWarning('Warning: Dependency locking is handled in Chart.lock since apiVersion "v2". We recommend migrating dependencies to Chart.lock.\n');
-      } else legacyDependencyFiles.add(name);
-      lock = parseChartLock(data, name);
-    } else if (name === "requirements.yaml") {
-      if (metadata.apiVersion !== "v1") {
-        onWarning('Warning: Dependencies are handled in Chart.yaml since apiVersion "v2". We recommend migrating dependencies to Chart.yaml.\n');
-      }
-      const requirements = parseYamlDocument(data.toString("utf8"), name);
-      if (!isRecord(requirements)) throw new Error(`cannot load ${name}: expected a mapping`);
-      for (const [field, value] of Object.entries(requirements)) {
-        if (metadataFields.has(field) && value !== null) (metadata as Record<string, unknown>)[field] = value;
-      }
-      if (metadata.apiVersion === "v1") legacyDependencyFiles.add(name);
-    }
-  }
-
-  if (shouldValidateMetadata) validateChartMetadata(metadata);
-  normalizeChartDependencies(metadata);
-
-  const valuesFile = raw.get("values.yaml");
   let values: Values = {};
-  if (valuesFile) {
-    try {
-      values = parseYamlMap(valuesFile.toString("utf8"), "values.yaml");
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const prefix = "cannot load values.yaml: ";
-      if (message === "values.yaml must contain a mapping") {
-        const parsed = parseYamlDocument(valuesFile.toString("utf8"), "values.yaml");
-        const valueType = Array.isArray(parsed) ? "array" : typeof parsed === "boolean" ? "bool" : typeof parsed;
-        throw new Error(`${prefix}cannot unmarshal yaml document: error unmarshaling JSON: while decoding JSON: json: cannot unmarshal ${valueType} into Go value of type map[string]interface {}`, { cause: error });
-      }
-      if (!message.startsWith(prefix) || message.startsWith(`${prefix}cannot unmarshal yaml document: `)) throw error;
-      throw new Error(`${prefix}cannot unmarshal yaml document: ${message.slice(prefix.length)}`, { cause: error });
-    }
-  }
   const templates: ChartFile[] = [];
   const files: ChartFile[] = [];
-  const childFiles = new Map<string, Map<string, Buffer>>();
-  const childArchives = new Map<string, Buffer>();
-
+  const children = new Map<string, string[]>();
   for (const [name, data] of raw) {
-    if (name === "Chart.yaml" || name === "values.yaml" || name === "Chart.lock") continue;
-    const modTime = rawModTimes.get(name);
-    const modTimeNanoseconds = rawModTimesNanoseconds.get(name);
-    const file = {
-      name,
-      data,
-      ...(modTime === undefined ? {} : { modTime }),
-      ...(modTimeNanoseconds === undefined ? {} : { modTimeNanoseconds }),
+    const file = (): ChartFile => {
+      const modTime = chartFiles.modTimes.get(name);
+      const modTimeNanoseconds = chartFiles.modTimesNanoseconds.get(name);
+      return {
+        name,
+        data,
+        ...(modTime === undefined ? {} : { modTime }),
+        ...(modTimeNanoseconds === undefined ? {} : { modTimeNanoseconds }),
+      };
     };
-    if (name === "requirements.yaml" || name === "requirements.lock") {
-      if (legacyDependencyFiles.has(name)) files.push(file);
-    } else if (name.startsWith("templates/")) templates.push(file);
-    else if (name.startsWith("charts/")) {
-      const childPath = name.slice("charts/".length);
-      const slash = childPath.indexOf("/");
-      const childName = slash < 0 ? childPath : childPath.slice(0, slash);
-      const childFileName = slash < 0 ? "" : childPath.slice(slash + 1);
-      if (childName.startsWith(".") || childName.startsWith("_")) continue;
-      if (childName.endsWith(".prov")) {
-        files.push(file);
-      } else if (childName.endsWith(".tgz")) {
-        if (childFileName === "") childArchives.set(childName, data);
-      } else if (childFileName !== "") {
-        const child = childFiles.get(childName) ?? new Map<string, Buffer>();
-        child.set(childFileName, data);
-        childFiles.set(childName, child);
+    // Templates cannot read the schema with .Files, so it only counts among the raw files.
+    if (name === "Chart.yaml" || name === "values.schema.json") continue;
+    if (name === "Chart.lock") {
+      lock = decodeChartLock(bytesToGoString(data), name);
+    } else if (name === "values.yaml") {
+      values = withPrefix("cannot load values.yaml", () => parseHelmValues(bytesToGoString(data)));
+    } else if (name === "requirements.yaml" && context.defaultApiVersion === "v1") {
+      if (metadata?.apiVersion !== "v1") {
+        context.onWarning(formatHelmLog("INFO", 'Warning: Dependencies are handled in Chart.yaml since apiVersion "v2". We recommend migrating dependencies to Chart.yaml.'));
       }
-    } else files.push(file);
+      metadata = withPrefix("cannot load requirements.yaml", () => decodeHelmYaml(bytesToGoString(data), metadataType, { earlier: metadata })) as ChartMetadata;
+      if (metadata.apiVersion === "v1") files.push(file());
+    } else if (name === "requirements.lock" && context.defaultApiVersion === "v1") {
+      lock = decodeChartLock(bytesToGoString(data), name);
+      if (metadata?.apiVersion !== "v1") {
+        context.onWarning(formatHelmLog("INFO", 'Warning: Dependency locking is handled in Chart.lock since apiVersion "v2". We recommend migrating to Chart.lock.'));
+      } else files.push(file());
+    } else if (name.startsWith("templates/")) {
+      templates.push(file());
+    } else if (name.startsWith("charts/") && !name.endsWith(".prov")) {
+      const childName = name.slice("charts/".length);
+      const directory = childName.split("/", 1)[0] ?? "";
+      const childNames = children.get(directory);
+      if (childNames) childNames.push(childName);
+      else children.set(directory, [childName]);
+    } else files.push(file());
   }
+
+  if (!metadata) throw new Error("Chart.yaml file is missing");
+  if (context.validateMetadata) validateLoadedMetadata(metadata);
+  if (metadata.dependencies) metadata.dependencies = metadata.dependencies.map(withDependencyDefaults);
 
   const dependencies: HelmChart[] = [];
-  for (const [name, childRaw] of childFiles) {
-    if (!childRaw.has("Chart.yaml")) continue;
-    try {
-      const childModTimes = new Map<string, Date>();
-      const childModTimesNanoseconds = new Map<string, bigint>();
-      for (const [childName, modTime] of rawModTimes) {
-        const prefix = `charts/${name}/`;
-        if (childName.startsWith(prefix)) childModTimes.set(childName.slice(prefix.length), modTime);
-      }
-      for (const [childName, modTime] of rawModTimesNanoseconds) {
-        const prefix = `charts/${name}/`;
-        if (childName.startsWith(prefix)) childModTimesNanoseconds.set(childName.slice(prefix.length), modTime);
-      }
-      dependencies.push(await assembleChart(path.join(chartPath, "charts", name), childRaw, childModTimes, childModTimesNanoseconds, budget, depth + 1, shouldValidateMetadata, onWarning));
-    } catch (error) {
-      if (!shouldValidateMetadata) throw error;
-      throw new Error(`error unpacking subchart ${name} in ${metadata.name}: ${chartLoadError(error)}`, { cause: error });
+  for (const [childName, fileNames] of children) {
+    if (childName.startsWith("_") || childName.startsWith(".")) continue;
+    const childPath = path.join(chartPath, "charts", childName);
+    if (path.posix.extname(childName) === ".tgz" && fileNames[0] !== childName) {
+      throw new Error(`error unpacking subchart tar in ${metadata.name}: expected ${childName}, got ${fileNames[0]}`);
     }
-  }
-  for (const [name, archive] of childArchives) {
-    const childModTimes = new Map<string, Date>();
-    const childModTimesNanoseconds = new Map<string, bigint>();
-    const childRaw = await readChartArchive(archive, {
-      maxBytes: budget.maxBytes,
-      maxEntries: budget.maxEntries,
-      budget,
-      modTimes: childModTimes,
-      modTimesNanoseconds: childModTimesNanoseconds,
-    });
     try {
-      dependencies.push(await assembleChart(path.join(chartPath, "charts", name), childRaw, childModTimes, childModTimesNanoseconds, budget, depth + 1, shouldValidateMetadata, onWarning));
+      const childFiles = path.posix.extname(childName) === ".tgz"
+        ? await readArchiveFiles(raw.get(`charts/${childName}`) ?? Buffer.alloc(0), context.budget)
+        : selectChildFiles(chartFiles, childName, fileNames);
+      dependencies.push(await assembleChart(childPath, childFiles, context, depth + 1));
     } catch (error) {
-      if (!shouldValidateMetadata) throw error;
-      throw new Error(`error unpacking subchart ${name} in ${metadata.name}: ${chartLoadError(error)}`, { cause: error });
+      if (!context.validateMetadata && !isMissingChartMetadataError(error)) throw error;
+      throw new Error(`error unpacking subchart ${childName} in ${metadata.name}: ${errorText(error)}`, { cause: error });
     }
   }
 
@@ -339,165 +391,172 @@ async function assembleChart(
     templates,
     files,
     raw,
-    rawModTimes,
-    rawModTimesNanoseconds,
+    rawModTimes: chartFiles.modTimes,
+    rawModTimesNanoseconds: chartFiles.modTimesNanoseconds,
   };
 }
 
-function parseChartLock(source: Buffer, fileName: string): ChartLock {
-  const parsed = parseYamlDocument(source.toString("utf8"), fileName);
-  if (!isRecord(parsed)) throw new Error(`cannot load ${fileName}: expected a mapping`);
-  const digest = parsed.digest;
-  if (digest !== undefined && digest !== null && typeof digest !== "string") {
-    throw new Error(`cannot load ${fileName}: digest must be a string`);
+function selectChildFiles(parent: ChartFiles, childName: string, fileNames: readonly string[]): ChartFiles {
+  const files: ChartFiles = { raw: new Map(), modTimes: new Map(), modTimesNanoseconds: new Map() };
+  for (const fileName of fileNames) {
+    // A plain file directly inside charts/ is not part of any chart.
+    if (!fileName.includes("/")) continue;
+    const name = fileName.slice(childName.length + 1);
+    const parentName = `charts/${fileName}`;
+    const data = parent.raw.get(parentName);
+    const modTime = parent.modTimes.get(parentName);
+    const modTimeNanoseconds = parent.modTimesNanoseconds.get(parentName);
+    if (data !== undefined) files.raw.set(name, data);
+    if (modTime !== undefined) files.modTimes.set(name, modTime);
+    if (modTimeNanoseconds !== undefined) files.modTimesNanoseconds.set(name, modTimeNanoseconds);
   }
-  const generated = parsed.generated;
-  if (generated !== undefined && generated !== null &&
-    (typeof generated !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(generated) || !Number.isFinite(Date.parse(generated)))) {
-    throw new Error(`cannot load ${fileName}: generated must be an RFC3339 timestamp`);
-  }
-  const dependencies = parsed.dependencies;
-  if (dependencies !== undefined && dependencies !== null && !Array.isArray(dependencies)) {
-    throw new Error(`cannot load ${fileName}: dependencies must be a list`);
-  }
+  return files;
+}
+
+export const dependencyType: GoStructType = {
+  kind: "struct",
+  name: "Dependency",
+  type: "v2.Dependency",
+  fields: {
+    name: goString, version: goString, repository: goString, condition: goString, tags: goStringList,
+    enabled: goBool, "import-values": goAnyList, alias: goString,
+  },
+};
+
+export const metadataType: GoStructType = {
+  kind: "struct",
+  name: "Metadata",
+  type: "v2.Metadata",
+  fields: {
+    name: goString, home: goString, sources: goStringList, version: goString, description: goString, keywords: goStringList,
+    maintainers: {
+      kind: "list",
+      name: "[]*v2.Maintainer",
+      element: { kind: "struct", name: "Maintainer", type: "v2.Maintainer", fields: { name: goString, email: goString, url: goString } },
+    },
+    icon: goString, apiVersion: goString, condition: goString, tags: goString, appVersion: goString, deprecated: goBool,
+    annotations: goStringMap, kubeVersion: goString,
+    dependencies: { kind: "list", name: "[]*v2.Dependency", element: dependencyType },
+    type: goString,
+  },
+};
+
+const lockType: GoType = {
+  kind: "struct",
+  name: "Lock",
+  type: "v2.Lock",
+  fields: { generated: goTime, digest: goString, dependencies: { kind: "list", name: "[]*v2.Dependency", element: dependencyType } },
+};
+
+function decodeChartYaml(source: Buffer, type: GoType): Record<string, unknown> {
+  return withPrefix("cannot load Chart.yaml", () => decodeHelmYaml(bytesToGoString(source), type) ?? {}) as Record<string, unknown>;
+}
+
+/** Decodes a Chart.lock or requirements.lock file. Missing fields get the empty value Helm uses. */
+export function decodeChartLock(source: string, fileName: string): ChartLock {
+  const lock = withPrefix(`cannot load ${fileName}`, () => decodeHelmYaml(source, lockType) ?? {}) as Partial<ChartLock>;
   return {
-    generated: typeof generated === "string" ? generated : "0001-01-01T00:00:00Z",
-    digest: typeof digest === "string" ? digest : "",
-    dependencies: Array.isArray(dependencies) ? dependencies.map((dependency, index) => parseChartLockDependency(dependency, fileName, index)) : [],
+    generated: lock.generated ?? "0001-01-01T00:00:00Z",
+    digest: lock.digest ?? "",
+    dependencies: (lock.dependencies ?? []).map((dependency) => dependency && {
+      ...withDependencyDefaults(dependency as ChartDependency) as ChartLockDependency,
+      tags: dependency.tags ?? [],
+      "import-values": dependency["import-values"] ?? [],
+    }),
   };
 }
 
-function normalizeChartDependencies(metadata: ChartMetadata): void {
-  if (!Array.isArray(metadata.dependencies)) return;
-  metadata.dependencies = metadata.dependencies.map((dependency) => {
-    if (!isRecord(dependency)) return dependency as unknown as ChartDependency;
-    const normalized: Record<string, unknown> = {
-      ...dependency,
-      name: typeof dependency.name === "string" ? dependency.name : "",
-      version: typeof dependency.version === "string" ? dependency.version : "",
-      repository: typeof dependency.repository === "string" ? dependency.repository : "",
-      condition: typeof dependency.condition === "string" ? dependency.condition : "",
-      enabled: dependency.enabled === true,
-      alias: typeof dependency.alias === "string" ? dependency.alias : "",
-    };
-    if (Array.isArray(dependency.tags)) normalized.tags = dependency.tags;
-    else delete normalized.tags;
-    if (Array.isArray(dependency["import-values"])) normalized["import-values"] = dependency["import-values"];
-    else delete normalized["import-values"];
-    return normalized as unknown as ChartDependency;
-  });
+function withDependencyDefaults(dependency: ChartDependency): ChartDependency {
+  if (dependency === null) return dependency;
+  return { ...dependency, ...Object.fromEntries(Object.entries(emptyDependency).filter(([field]) => dependency[field as keyof ChartDependency] === undefined)) };
 }
 
-function parseChartLockDependency(value: unknown, fileName: string, index: number): ChartLockDependency | null {
-  if (value === null) return null;
-  if (!isRecord(value)) throw new Error(`cannot load ${fileName}: dependencies[${index}] must be a mapping`);
-  const stringField = (field: string): string => {
-    const fieldValue = value[field];
-    if (fieldValue === undefined || fieldValue === null) return "";
-    if (typeof fieldValue !== "string") throw new Error(`cannot load ${fileName}: dependencies[${index}].${field} must be a string`);
-    return fieldValue;
-  };
-  const tagsValue = value.tags;
-  if (tagsValue !== undefined && tagsValue !== null && (!Array.isArray(tagsValue) || tagsValue.some((tag) => tag !== null && typeof tag !== "string"))) {
-    throw new Error(`cannot load ${fileName}: dependencies[${index}].tags must be a list of strings`);
+const emptyDependency = { name: "", version: "", repository: "", condition: "", enabled: false, alias: "" };
+
+function withPrefix<T>(prefix: string, action: () => T): T {
+  try {
+    return action();
+  } catch (error) {
+    throw new Error(`${prefix}: ${errorText(error)}`, { cause: error });
   }
-  const enabledValue = value.enabled;
-  if (enabledValue !== undefined && enabledValue !== null && typeof enabledValue !== "boolean") {
-    throw new Error(`cannot load ${fileName}: dependencies[${index}].enabled must be a boolean`);
-  }
-  const importValues = value["import-values"];
-  if (importValues !== undefined && importValues !== null && !Array.isArray(importValues)) {
-    throw new Error(`cannot load ${fileName}: dependencies[${index}].import-values must be a list`);
-  }
-  return {
-    name: stringField("name"),
-    version: stringField("version"),
-    repository: stringField("repository"),
-    condition: stringField("condition"),
-    tags: Array.isArray(tagsValue) ? tagsValue.map((tag) => typeof tag === "string" ? tag : "") : [],
-    enabled: enabledValue === true,
-    "import-values": Array.isArray(importValues) ? importValues : [],
-    alias: stringField("alias"),
-  };
 }
 
+function validateLoadedMetadata(metadata: ChartMetadata): void {
+  try {
+    validateChartMetadata(metadata);
+  } catch (error) {
+    throw new Error(`validation: ${errorText(error)}`, { cause: error });
+  }
+}
+
+/**
+ * Checks chart metadata like Helm and cleans its text fields in place. Metadata that did not come from
+ * loadChart may hold any type, so wrongly typed fields are reported too.
+ */
 export function validateChartMetadata(metadata: ChartMetadata): void {
   if (!isRecord(metadata)) throw new Error("chart.metadata is required");
+  validateMetadataTypes(metadata);
   sanitizeChartMetadataStrings(metadata);
-  if (typeof metadata.apiVersion !== "string" || metadata.apiVersion === "") throw new Error("chart.metadata.apiVersion is required");
-  for (const field of ["home", "description", "icon", "condition", "tags", "appVersion", "kubeVersion"] as const) {
-    if (metadata[field] !== undefined && metadata[field] !== null && typeof metadata[field] !== "string") {
-      throw new Error(`chart.metadata.${field} must be a string`);
-    }
-  }
-  if (typeof metadata.name !== "string" || metadata.name === "") {
-    throw new Error("chart.metadata.name is required");
-  }
-  if (metadata.name === "." || metadata.name === ".." || path.posix.basename(metadata.name) !== metadata.name) {
-    const issue = metadata.name === "." || metadata.name === ".." ? "is not allowed" : "is invalid";
-    throw new Error(`chart.metadata.name ${JSON.stringify(metadata.name)} ${issue}`);
-  }
-  if (typeof metadata.version !== "string" || parseHelmVersion(metadata.version) === undefined) {
-    throw new Error(`chart.metadata.version ${JSON.stringify(metadata.version)} is invalid`);
-  }
-  if (metadata.type !== undefined && metadata.type !== null && metadata.type !== "application" && metadata.type !== "library") {
+  if (!metadata.apiVersion) throw new Error("chart.metadata.apiVersion is required");
+  if (!metadata.name) throw new Error("chart.metadata.name is required");
+  if (metadata.name === "." || metadata.name === "..") throw new Error(`chart.metadata.name ${quoteGoString(metadata.name)} is not allowed`);
+  if (metadata.name !== goBaseName(metadata.name)) throw new Error(`chart.metadata.name ${quoteGoString(metadata.name)} is invalid`);
+  if (!metadata.version) throw new Error("chart.metadata.version is required");
+  if (tryParseVersion(metadata.version) === undefined) throw new Error(`chart.metadata.version ${quoteGoString(metadata.version)} is invalid`);
+  if (metadata.type && metadata.type !== "application" && metadata.type !== "library") {
     throw new Error("chart.metadata.type must be application or library");
   }
-  if (metadata.deprecated !== undefined && metadata.deprecated !== null && typeof metadata.deprecated !== "boolean") {
-    throw new Error("chart.metadata.deprecated must be a boolean");
+  for (const maintainer of metadata.maintainers ?? []) {
+    if (!maintainer) throw new Error("maintainers must not contain empty or null nodes");
   }
-
-  for (const field of ["sources", "keywords"] as const) {
-    const values = metadata[field];
-    if (values !== undefined && values !== null && (!Array.isArray(values) || values.some((value) => typeof value !== "string"))) {
-      throw new Error(`chart.metadata.${field} must be a list of strings`);
-    }
-  }
-  if (metadata.annotations !== undefined && metadata.annotations !== null &&
-    (!isRecord(metadata.annotations) || Object.values(metadata.annotations).some((value) => value !== null && typeof value !== "string"))) {
-    throw new Error("chart.metadata.annotations must be a mapping of strings");
-  }
-
-  const dependencies = metadata.dependencies ?? [];
-  if (!Array.isArray(dependencies)) throw new Error("chart.metadata.dependencies must be a list");
   const dependencyNames = new Set<string>();
-  for (const [index, dependency] of dependencies.entries()) {
-    if (!isRecord(dependency)) throw new Error(`chart.metadata.dependencies[${index}] must be a mapping`);
-    const name = dependency.name;
-    const alias = dependency.alias;
-    for (const field of ["name", "version", "repository", "condition", "alias"] as const) {
-      if (dependency[field] !== undefined && dependency[field] !== null && typeof dependency[field] !== "string") {
-        throw new Error(`chart.metadata.dependencies[${index}].${field} must be a string`);
-      }
+  for (const dependency of metadata.dependencies ?? []) {
+    if (!dependency) throw new Error("dependencies must not contain empty or null nodes");
+    if (dependency.alias && !/^[a-zA-Z0-9_-]+$/u.test(dependency.alias)) {
+      throw new Error(`dependency ${quoteGoString(dependency.name ?? "")} has disallowed characters in the alias`);
     }
-    if (dependency.enabled !== undefined && dependency.enabled !== null && typeof dependency.enabled !== "boolean") {
-      throw new Error(`chart.metadata.dependencies[${index}].enabled must be a boolean`);
-    }
-    if (dependency.tags !== undefined && dependency.tags !== null &&
-      (!Array.isArray(dependency.tags) || dependency.tags.some((tag) => typeof tag !== "string"))) {
-      throw new Error(`chart.metadata.dependencies[${index}].tags must be a list of strings`);
-    }
-    if (dependency["import-values"] !== undefined && dependency["import-values"] !== null && !Array.isArray(dependency["import-values"])) {
-      throw new Error(`chart.metadata.dependencies[${index}].import-values must be a list`);
-    }
-    if (typeof alias === "string" && alias !== "" && !/^[a-zA-Z0-9_-]+$/u.test(alias)) {
-      throw new Error(`chart.metadata.dependencies[${index}].alias ${JSON.stringify(alias)} is invalid`);
-    }
-    const key = typeof alias === "string" && alias.length > 0 ? alias : typeof name === "string" ? name : "";
-    if (dependencyNames.has(key)) throw new Error(`more than one dependency with name or alias ${JSON.stringify(key)}`);
-    dependencyNames.add(key);
+    const name = dependency.alias || (dependency.name ?? "");
+    if (dependencyNames.has(name)) throw new Error(`more than one dependency with name or alias ${quoteGoString(name)}`);
+    dependencyNames.add(name);
   }
+}
 
-  if (metadata.maintainers !== undefined && metadata.maintainers !== null) {
-    if (!Array.isArray(metadata.maintainers)) throw new Error("chart.metadata.maintainers must be a list");
-    for (const [index, maintainer] of metadata.maintainers.entries()) {
-      if (!isRecord(maintainer)) throw new Error(`chart.metadata.maintainers[${index}] must be a mapping`);
-      for (const field of ["name", "email", "url"] as const) {
-        if (maintainer[field] !== undefined && maintainer[field] !== null && typeof maintainer[field] !== "string") {
-          throw new Error(`chart.metadata.maintainers[${index}].${field} must be a string`);
-        }
-      }
+const metadataTextFields = ["apiVersion", "name", "version", "home", "description", "icon", "condition", "tags", "appVersion", "kubeVersion", "type"];
+const dependencyTextFields = ["name", "version", "repository", "condition", "alias"];
+
+function validateMetadataTypes(metadata: ChartMetadata): void {
+  const fail = (field: string, expected: string): never => {
+    throw new Error(`chart.metadata.${field} must be ${expected}`);
+  };
+  const isText = (value: unknown): boolean => value === undefined || value === null || typeof value === "string";
+  const isFlag = (value: unknown): boolean => value === undefined || value === null || typeof value === "boolean";
+  const checkRecords = (field: "maintainers" | "dependencies", textFields: readonly string[]): readonly Record<string, unknown>[] => {
+    const records: unknown = metadata[field];
+    if (records === undefined || records === null) return [];
+    if (!Array.isArray(records)) return fail(field, "a list");
+    for (const [index, record] of records.entries()) {
+      if (record === null) continue;
+      if (!isRecord(record)) return fail(`${field}[${index}]`, "a mapping");
+      for (const name of textFields) if (!isText(record[name])) fail(`${field}[${index}].${name}`, "a string");
     }
+    return records;
+  };
+  const isTextList = (value: unknown): boolean => value === undefined || value === null || Array.isArray(value) && value.every(isText);
+
+  for (const field of metadataTextFields) if (!isText(metadata[field])) fail(field, "a string");
+  if (!isFlag(metadata.deprecated)) fail("deprecated", "a boolean");
+  for (const field of ["sources", "keywords"]) if (!isTextList(metadata[field])) fail(field, "a list of strings");
+  const annotations: unknown = metadata.annotations;
+  if (annotations !== undefined && annotations !== null && (!isRecord(annotations) || !Object.values(annotations).every(isText))) {
+    fail("annotations", "a mapping of strings");
+  }
+  checkRecords("maintainers", ["name", "email", "url"]);
+  for (const [index, dependency] of checkRecords("dependencies", dependencyTextFields).entries()) {
+    if (!dependency) continue;
+    if (!isFlag(dependency.enabled)) fail(`dependencies[${index}].enabled`, "a boolean");
+    if (!isTextList(dependency.tags)) fail(`dependencies[${index}].tags`, "a list of strings");
+    const imports = dependency["import-values"];
+    if (imports !== undefined && imports !== null && !Array.isArray(imports)) fail(`dependencies[${index}].import-values`, "a list");
   }
 }
 
@@ -533,10 +592,8 @@ function sanitizeChartMetadataStrings(metadata: ChartMetadata): void {
   }
 }
 
-
-function chartLoadError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.startsWith("chart.metadata.") ? `validation: ${message}` : message;
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function isMissingFile(error: unknown): boolean {

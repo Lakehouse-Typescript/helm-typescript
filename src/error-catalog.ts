@@ -1,1 +1,11 @@
-export { HelmOperationError, TemplateExecutionError, TemplateParseError, type HelmReleaseOperation } from './error-definitions.js';
+export {
+  HelmOperationError,
+  KubernetesApiError,
+  ReleaseCleanupError,
+  ReleaseNotFoundError,
+  ReleaseTestError,
+  TemplateExecutionError,
+  TemplateParseError,
+  type HelmReleaseOperation,
+  type KubernetesStatus,
+} from './error-definitions.js';

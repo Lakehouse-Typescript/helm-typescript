@@ -1,0 +1,37 @@
+$ helm install rel web
+exit 1
+! Error: INSTALLATION FAILED: chart requires kubeVersion: >=1.30.0 which is incompatible with Kubernetes v1.31.4-gke.100
+
+$ helm get manifest rel
+exit 1
+! Error: release: not found
+
+$ helm template web --validate --is-upgrade
+exit 1
+! Flag --validate has been deprecated, use '--dry-run=server' instead
+! Error: chart requires kubeVersion: >=1.30.0 which is incompatible with Kubernetes v1.31.4-gke.100
+! 
+! Use --debug flag to render out invalid YAML
+
+$ helm template web --kube-version 1.29
+exit 1
+! Error: chart requires kubeVersion: >=1.30.0 which is incompatible with Kubernetes v1.29
+! 
+! Use --debug flag to render out invalid YAML
+
+$ helm template web --kube-version 1.35 -a batch/v2
+exit 0
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: 
+    version: 'v1.35'
+    minor: '35'
+    jobs: 'false'
+    other: 'true'
+    install: 'true'
+
+objects

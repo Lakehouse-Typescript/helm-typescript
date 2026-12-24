@@ -1,16 +1,22 @@
-import { satisfiesHelmVersion, validHelmConstraint } from "./helm-constraints.js";
 import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
-import { randomInt } from "node:crypto";
-import { lookup as lookupHost } from "node:dns/promises";
 import path from "node:path";
-import semver from "semver";
-import { HELM_VERSION_INFO, parseHelmVersion } from "./helm-version.js";
-import type { ChartDependency, ChartFile, ChartMetadata, HelmChart } from "./chart.js";
-import { mergeChartValues } from "./values.js";
-import type { Values } from "./yaml.js";
-import { markGoStruct, TemplateEngine, TemplateExecutionError, TemplateParseError, formatRequiredTemplateString, stringifyHelmYaml, type AsyncTemplateFunction, type TemplateEngineOptions } from "./template-engine.js";
-import { parseYamlDocument } from "./yaml.js";
+import type { ChartFile, HelmChart } from "./chart.js";
+import {
+  createCapabilities, createChartMetadata, createFiles, createRelease, createValues, listFiles,
+} from "./chart-context.js";
+import { lookupTable, prepareChart, type PreparedChart } from "./chart-values.js";
+import { matchGoPath } from "./go-match.js";
+import { isCompatibleRange } from "./go-semver.js";
+import { bytesToGoString, trimGoSpace } from "./go-string.js";
+import { setEntry, stringType, type GoMap } from "./go-values.js";
+import { defaultKubeVersion, getComparableVersion, parseKubeVersion, type KubeVersion } from "./kube-version.js";
+import { formatManifest, sortManifests, splitManifests, type RenderedHook, type RenderedManifest } from "./manifests.js";
 import { compareUtf8 } from "./string-order.js";
+import { createFunctionTable, type AsyncTemplateFunction, type TemplateEngineOptions } from "./template-engine.js";
+import { createHelmFunctions, sprigFunctions, type FunctionTable } from "./template-functions.js";
+import { renderGoTemplateAsync, TemplateRenderer } from "./template-renderer.js";
+import { createPlainFunction, toTemplateValue } from "./template-values.js";
+import type { Values } from "./yaml.js";
 
 export interface RenderOptions {
   readonly name?: string;
@@ -21,13 +27,16 @@ export interface RenderOptions {
   readonly isInstall?: boolean;
   readonly isUpgrade?: boolean;
   readonly values?: Values;
-  readonly kubeVersion?: string;
+  /** The version of Kubernetes to render for, or all that is known about the version of a cluster. */
+  readonly kubeVersion?: string | KubeVersion;
   readonly apiVersions?: readonly string[];
   readonly serverApiVersions?: readonly string[];
   readonly includeCrds?: boolean;
   readonly strict?: boolean;
   readonly lintMode?: boolean;
   readonly functions?: TemplateEngineOptions["functions"];
+  /** Receives Helm's warnings about values, dependencies and hooks. They go to stderr by default. */
+  readonly onWarning?: (message: string) => void;
 }
 
 export interface AsyncRenderOptions extends RenderOptions {
@@ -45,73 +54,25 @@ export interface WriteRenderedChartOptions {
   readonly useReleaseName?: boolean;
   readonly skipHooks?: boolean;
   readonly skipTests?: boolean;
+  readonly onWarning?: (message: string) => void;
 }
 
 interface ChartTemplateEntry {
   readonly file: ChartFile;
   readonly name: string;
   readonly basePath: string;
-  readonly data: Record<string, unknown>;
-  readonly renderable: boolean;
+  readonly context: GoMap;
 }
 
-interface RenderedManifestDocument {
-  readonly source: string;
-  readonly text: string;
-  readonly kind: string;
-  readonly name: string;
-  readonly hook: boolean;
-  readonly testHook: boolean;
-  readonly crd: boolean;
-}
+const lookupParameters = [stringType, stringType, stringType, stringType];
 
-export async function renderNameTemplate(
-  nameTemplate: string,
-  functions: TemplateEngineOptions["functions"] = {},
-): Promise<string> {
+export async function renderNameTemplate(nameTemplate: string, functions: RenderNameTemplateAsyncOptions["functions"] = {}): Promise<string> {
   return renderNameTemplateAsync(nameTemplate, { functions });
 }
 
-export async function renderNameTemplateAsync(
-  nameTemplate: string,
-  options: RenderNameTemplateAsyncOptions = {},
-): Promise<string> {
-  const functions: Record<string, AsyncTemplateFunction> = { ...options.functions };
-  if (options.functions?.getHostByName === undefined) functions.getHostByName = resolveHostByName;
-  const engine = new TemplateEngine({ strictFunctionValidation: true, functions });
-  try {
-    engine.add("name-template", nameTemplate);
-    return await engine.renderAsync("name-template", null, { functions });
-  } catch (error) {
-    throw normalizeNameTemplateError(error, nameTemplate);
-  }
-}
-
-function normalizeNameTemplateError(error: unknown, nameTemplate: string): unknown {
-  if (error instanceof TemplateParseError) {
-    const detail = error.detail === "unclosed template action" ? "unclosed action" : error.detail;
-    return new Error(`template: name-template:${error.line}: ${detail}`, { cause: error });
-  }
-  if (error instanceof TemplateExecutionError) {
-    const missingFunction = /^function "([^"]+)" not defined$/u.exec(error.detail);
-    if (missingFunction) {
-      return new Error(`template: name-template:${error.line}: function "${missingFunction[1]}" not defined`, { cause: error });
-    }
-    const functionFailure = error.functionName === undefined ? "" : `error calling ${error.functionName}: `;
-    const detail = error.operation === "nil" && error.detail === "invalid value; expected string"
-      ? "cannot assign nil to string"
-      : error.detail;
-    return new Error(
-      `template: name-template:${error.line}:${error.column}: executing "${error.executionName ?? "name-template"}" at <${error.operation}>: ${functionFailure}${detail}`,
-      { cause: error },
-    );
-  }
-  if (error instanceof Error && error.message === "unclosed template action") {
-    const open = nameTemplate.lastIndexOf("{{");
-    const line = nameTemplate.slice(0, open).split("\n").length;
-    return new Error(`template: name-template:${line}: unclosed action`, { cause: error });
-  }
-  return error;
+/** Renders the template for the name of a release. It has the functions of Go and sprig, but not those that Helm adds for charts. */
+export async function renderNameTemplateAsync(nameTemplate: string, options: RenderNameTemplateAsyncOptions = {}): Promise<string> {
+  return renderGoTemplateAsync("name-template", nameTemplate, undefined, new Map([...sprigFunctions, ...createFunctionTable(options.functions)]));
 }
 
 export function renderChart(chart: HelmChart, options: AsyncRenderOptions = {}): Promise<Map<string, string>> {
@@ -119,88 +80,69 @@ export function renderChart(chart: HelmChart, options: AsyncRenderOptions = {}):
 }
 
 export async function renderChartAsync(chart: HelmChart, options: AsyncRenderOptions = {}): Promise<Map<string, string>> {
-  const functions: Record<string, AsyncTemplateFunction> = {};
-  if (options.enableDNS && options.functions?.getHostByName === undefined) functions.getHostByName = resolveHostByName;
-  if (options.lookup && options.functions?.lookup === undefined) functions.lookup = options.lookup;
-  let resolvedOptions = options;
-  if (options.nameTemplate) {
-    if (options.name !== undefined) throw new Error("cannot set --name-template and also specify a name");
-    const nameTemplateFunctions = { ...options.functions, ...functions };
-    const name = await renderNameTemplateAsync(options.nameTemplate, { functions: nameTemplateFunctions });
-    const { nameTemplate: _nameTemplate, ...withoutNameTemplate } = options;
-    resolvedOptions = { ...withoutNameTemplate, name };
+  const { nameTemplate, ...others } = options;
+  if (!nameTemplate) return renderPreparedChart(prepareChart(chart, options.values ?? {}, options), options);
+  if (options.name !== undefined) throw new Error("cannot set --name-template and also specify a name");
+  const name = await renderNameTemplateAsync(nameTemplate, options.functions ? { functions: options.functions } : {});
+  return renderPreparedChart(prepareChart(chart, options.values ?? {}, options), { ...others, name });
+}
+
+/** Renders a chart whose dependencies and values are already processed. */
+export async function renderPreparedChart(prepared: PreparedChart, options: AsyncRenderOptions = {}): Promise<Map<string, string>> {
+  const kubeVersion = typeof options.kubeVersion === "string" ? parseKubeVersion(options.kubeVersion) : options.kubeVersion ?? defaultKubeVersion;
+  validateKubeVersion(prepared.chart, kubeVersion);
+  const entries = collectChartTemplates(prepared, createCommonContext(options, kubeVersion));
+
+  const renderer = new TemplateRenderer({ functions: createChartFunctions(options), missingKey: options.strict ? "error" : "zero" });
+  const entriesInOrder = [...entries].sort(compareTemplateRegistrationOrder);
+  for (const { name, file } of entriesInOrder) renderer.add(name, bytesToGoString(file.data));
+  const outputs = new Map<string, string>();
+  for (const { name, basePath, context } of entriesInOrder) {
+    if (path.posix.basename(name).startsWith("_")) continue;
+    context.Template = createValues({ Name: name, BasePath: basePath });
+    // Go writes "<no value>" for a missing value, and Helm takes it out again.
+    outputs.set(name, (await renderer.renderAsync(name, createValues(context))).replaceAll("<no value>", ""));
   }
-  const plan = prepareChartRender(chart, resolvedOptions, Object.keys(functions));
-  const renderedByName = new Map<string, string>();
-  const entriesInExecutionOrder = [...plan.templateEntries].sort(compareTemplateRegistrationOrder);
-  for (const entry of entriesInExecutionOrder) {
-    if (!entry.renderable || path.posix.basename(entry.file.name).startsWith("_")) continue;
-    entry.data.Template = { Name: entry.name, BasePath: entry.basePath };
-    try {
-      const output = await plan.engine.renderAsync(entry.name, entry.data, Object.keys(functions).length === 0 ? {} : { functions });
-      renderedByName.set(entry.name, output.replaceAll("<no value>", ""));
-    } catch (error) {
-      if (error instanceof TemplateExecutionError) throw error;
-      throw new Error(`rendering template ${entry.name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-    }
-  }
+
   const rendered = new Map<string, string>();
-  for (const entry of plan.templateEntries) {
-    const output = renderedByName.get(entry.name);
-    if (output !== undefined) rendered.set(entry.name, output);
+  for (const { name } of entries) {
+    const output = outputs.get(name);
+    if (output !== undefined) rendered.set(name, output);
   }
-  if (options.includeCrds) collectChartCrds(chart, plan.values, chart.metadata.name, rendered);
+  if (options.includeCrds) for (const { source, content } of getChartCrds(prepared.chart)) rendered.set(source, content);
   return rendered;
 }
 
-interface ChartRenderPlan {
-  readonly engine: TemplateEngine;
-  readonly templateEntries: ChartTemplateEntry[];
-  readonly values: Values;
+type CommonContext = Pick<GoMap, "Capabilities" | "Release">;
+
+function createCommonContext(options: RenderOptions, kubeVersion: KubeVersion): CommonContext {
+  return {
+    Capabilities: createCapabilities({
+      kubeVersion,
+      ...(options.serverApiVersions ? { serverVersions: options.serverApiVersions } : {}),
+      ...(options.apiVersions ? { additionalVersions: options.apiVersions } : {}),
+    }),
+    Release: createRelease({
+      name: options.name ?? "release-name",
+      namespace: options.namespace ?? "default",
+      revision: options.revision ?? 1,
+      isInstall: options.isInstall ?? true,
+      isUpgrade: options.isUpgrade ?? false,
+      service: options.service ?? "Helm",
+    }),
+  };
 }
 
-function prepareChartRender(chart: HelmChart, options: RenderOptions, additionalFunctionNames: readonly string[] = []): ChartRenderPlan {
-  const kubeVersion = normalizeKubeVersion(options.kubeVersion ?? "v1.37.0");
-  validateKubeVersion(chart, kubeVersion);
-  const values = wrapTemplateFloat64Values(coalesceChartValues(chart, options.values ?? {})) as Values;
-  const releaseName = options.name ?? "release-name";
-  const commonContext = {
-    Capabilities: makeCapabilities(kubeVersion, options.apiVersions, options.serverApiVersions),
-    Release: {
-      Name: releaseName,
-      Namespace: options.namespace ?? "default",
-      IsUpgrade: options.isUpgrade ?? false,
-      IsInstall: options.isInstall ?? true,
-      Revision: options.revision ?? 1,
-      Service: options.service ?? "Helm",
-    },
-  };
-
-  const functionsForParsing: Record<string, (...args: unknown[]) => unknown> = { ...options.functions };
-  for (const name of additionalFunctionNames) {
-    if (!Object.hasOwn(functionsForParsing, name)) functionsForParsing[name] = () => undefined;
-  }
-  const engineOptions: TemplateEngineOptions = {
-    strictFunctionValidation: true,
-    ...(options.strict === undefined ? {} : { strict: options.strict }),
-    ...(options.lintMode === undefined ? {} : { lintMode: options.lintMode }),
-    functions: functionsForParsing,
-  };
-  const engine = new TemplateEngine(engineOptions);
-  const templateEntries: ChartTemplateEntry[] = [];
-  collectChartTemplates(chart, values, chart.metadata.name, undefined, commonContext, templateEntries);
-  const templatesForEngine = [...templateEntries].sort(compareTemplateRegistrationOrder);
-  for (const entry of templatesForEngine) engine.add(entry.name, entry.file.data.toString("utf8"));
-  return { engine, templateEntries, values };
-}
-
-async function resolveHostByName(host: unknown): Promise<string> {
-  const hostName = formatRequiredTemplateString(host);
-  const addresses = await lookupHost(hostName, { all: true, verbatim: true }).catch(() => {
-    throw new Error("invalid argument to Intn");
+function createChartFunctions(options: AsyncRenderOptions): FunctionTable {
+  const functions = createHelmFunctions({
+    enableDns: options.enableDNS ?? false,
+    isLinting: options.lintMode ?? false,
+    ...(options.onWarning ? { onWarning: options.onWarning } : {}),
   });
-  if (addresses.length === 0) throw new Error("invalid argument to Intn");
-  return addresses[randomInt(addresses.length)]?.address ?? "";
+  // The numbers of a resource are those of its JSON, where whole numbers have the type int64.
+  if (options.lookup) functions.set("lookup", { ...createPlainFunction(options.lookup, "int64"), parameters: lookupParameters, isVariadic: false });
+  for (const [name, target] of createFunctionTable(options.functions)) functions.set(name, target);
+  return functions;
 }
 
 function compareTemplateRegistrationOrder(
@@ -213,421 +155,100 @@ function compareTemplateRegistrationOrder(
   return compareUtf8(right.name, left.name);
 }
 
-function collectChartTemplates(
-  chart: HelmChart,
-  values: Values,
-  fullPath: string,
-  alias: string | undefined,
-  commonContext: Record<string, unknown>,
-  output: ChartTemplateEntry[],
-): Record<string, unknown> {
-  const metadata = alias ? { ...chart.metadata, name: alias } : chart.metadata;
-  const basePath = `${fullPath}/templates`;
-  const subcharts = Object.create(null) as Record<string, unknown>;
-  const chartContext: Record<string, unknown> = {
-    Chart: metadataToTemplateMap({ ...chart, metadata }, values, fullPath === chart.metadata.name),
-    Capabilities: commonContext.Capabilities,
-    Files: makeFilesObject(chart.files),
-    Release: commonContext.Release,
-    Values: values,
-    Subcharts: subcharts,
+/** Lists the templates of a chart and its dependencies, together with the data for each. */
+function collectChartTemplates({ chart, values }: PreparedChart, commonContext: CommonContext): ChartTemplateEntry[] {
+  const entries: ChartTemplateEntry[] = [];
+  const visit = (current: HelmChart, currentValues: GoMap, fullPath: string, isRoot: boolean): GoMap => {
+    const subcharts: GoMap = {};
+    const context: GoMap = {
+      Chart: createChartMetadata(current.metadata, isRoot),
+      Files: createFiles(listFiles(current.files)),
+      Release: commonContext.Release,
+      Capabilities: commonContext.Capabilities,
+      Values: createValues(currentValues),
+      Subcharts: subcharts,
+    };
+    const isLibrary = String(current.metadata.type ?? "").toLowerCase() === "library";
+    for (const file of [...current.templates].sort((left, right) => compareUtf8(left.name, right.name))) {
+      if (isLibrary && !path.posix.basename(file.name).startsWith("_")) continue;
+      entries.push({ file, name: path.posix.join(fullPath, file.name), basePath: `${fullPath}/templates`, context });
+    }
+    for (const dependency of current.dependencies) {
+      const { name } = dependency.metadata;
+      // Helm looks the values up as a dotted path, so a dependency with a dot in its name gets none.
+      const table = lookupTable(currentValues, name);
+      setEntry(subcharts, name, visit(dependency, typeof table === "string" ? {} : table, `${fullPath}/charts/${name}`, false));
+    }
+    return context;
   };
-  const ownEntries: ChartTemplateEntry[] = [];
-  const dependencyEntries: ChartTemplateEntry[] = [];
-  const isLibrary = typeof metadata.type === "string" && metadata.type.toLowerCase() === "library";
-  for (const file of [...chart.templates].sort((left, right) => compareUtf8(left.name, right.name))) {
-    if (isLibrary && !path.posix.basename(file.name).startsWith("_")) continue;
-    const relativeName = file.name.slice("templates/".length);
-    const name = `${basePath}/${relativeName}`;
-    ownEntries.push({
-      file,
-      name,
-      basePath,
-      data: chartContext,
-      renderable: !isLibrary,
-    });
-  }
-
-  for (const resolved of resolveChartDependencies(chart)) {
-    const dependency = resolved.chart;
-    const declaration = resolved.declaration;
-    if (declaration && !dependencyEnabled(declaration, values)) continue;
-    const dependencyName = resolved.name;
-    const override = getOwnRecordValue(values, dependencyName);
-    if (override !== undefined && !isRecord(override)) {
-      throw new Error(`type mismatch on chart dependency ${JSON.stringify(dependencyName)}: expected a mapping`);
-    }
-    const childOverrides = isRecord(override) ? override : {};
-    const childContext = collectChartTemplates(
-      dependency,
-      childOverrides,
-      `${fullPath}/charts/${dependencyName}`,
-      declaration?.alias,
-      commonContext,
-      dependencyEntries,
-    );
-    setOwnRecordValue(subcharts, dependencyName, childContext);
-  }
-
-  output.push(...ownEntries, ...dependencyEntries);
-  return chartContext;
+  visit(chart, toTemplateValue(values, "float64") as GoMap, chart.metadata.name, true);
+  return entries;
 }
 
-export function getChartCrds(chart: HelmChart, values: Values): ReadonlyMap<string, string> {
-  const crds = new Map<string, string>();
-  collectChartCrds(chart, values, chart.metadata.name, crds);
-  return crds;
-}
-
-function collectChartCrds(chart: HelmChart, values: Values, fullPath: string, output: Map<string, string>): void {
-  for (const file of chart.files.filter((entry) => entry.name.startsWith("crds/") && /\.(?:yaml|yml|json)$/iu.test(entry.name))) {
-    output.set(`${fullPath}/${file.name}`, file.data.toString("utf8"));
-  }
-
-  for (const resolved of resolveChartDependencies(chart)) {
-    const declaration = resolved.declaration;
-    if (declaration && !dependencyEnabled(declaration, values)) continue;
-    const dependencyName = resolved.name;
-    const overrides = getOwnRecordValue(values, dependencyName);
-    if (overrides !== undefined && !isRecord(overrides)) {
-      throw new Error(`type mismatch on chart dependency ${JSON.stringify(dependencyName)}: expected a mapping`);
-    }
-    collectChartCrds(
-      resolved.chart,
-      isRecord(overrides) ? overrides : {},
-      `${fullPath}/charts/${dependencyName}`,
-      output,
-    );
-  }
-}
-
-interface ResolvedChartDependency {
-  readonly chart: HelmChart;
-  readonly declaration?: ChartDependency;
+/** A file in the crds directory of a chart. */
+export interface ChartCrd {
+  /** The path in its own chart, such as "crds/backup.yaml". */
   readonly name: string;
+  /** The path that starts with the name of the root chart. */
+  readonly source: string;
+  readonly content: string;
 }
 
-export function coalesceChartValues(chart: HelmChart, overrides: Values): Values {
-  const defaults = prepareChartDefaults(chart, {}, overrides, {}, {});
-  return coalescePreparedChartValues(chart, defaults, overrides, {}, true);
+/** Returns the files in the crds directories of a chart and its dependencies. */
+export function getChartCrds({ metadata, files, dependencies }: HelmChart, parentPath = ""): readonly ChartCrd[] {
+  const fullPath = parentPath === "" ? metadata.name : `${parentPath}/charts/${metadata.name}`;
+  return [
+    ...files.filter(({ name }) => name.startsWith("crds/") && /\.(?:yaml|yml|json)$/iu.test(name))
+      .map(({ name, data }) => ({ name, source: path.posix.join(fullPath, name), content: bytesToGoString(data) })),
+    ...dependencies.flatMap((dependency) => getChartCrds(dependency, fullPath)),
+  ];
 }
 
-interface PreparedChartDefaults {
-  readonly values: Values;
-  readonly defaultKeys: ReadonlySet<string>;
-  readonly dependencies: ReadonlyMap<string, PreparedChartDefaults>;
+export interface FormatRenderedChartOptions {
+  readonly includeNotes?: boolean;
+  readonly skipHooks?: boolean;
+  readonly skipTests?: boolean;
+  /** Keeps only the documents whose template path, without the chart name, matches a pattern. */
+  readonly showOnly?: readonly string[];
+  /** Leaves out the whitespace changes that "helm template" makes to the combined output. */
+  readonly releaseManifest?: boolean;
+  readonly onWarning?: (message: string) => void;
 }
 
-function prepareChartDefaults(
-  chart: HelmChart,
-  parentDefaults: Values,
-  activationOverrides: Values,
-  inheritedDefaultGlobal: Values,
-  inheritedActivationGlobal: Values,
-): PreparedChartDefaults {
-  let defaults = mergeChartValues(withoutNullValues(chart.values), parentDefaults);
-  if (Object.keys(inheritedDefaultGlobal).length > 0) {
-    defaults.global = mergeChartValues(isRecord(defaults.global) ? defaults.global : {}, inheritedDefaultGlobal);
-  }
-  const defaultKeys = new Set(Object.keys(defaults));
-  const activation = mergeChartValues(defaults, activationOverrides);
-  if (Object.keys(inheritedActivationGlobal).length > 0) {
-    activation.global = mergeChartValues(isRecord(activation.global) ? activation.global : {}, inheritedActivationGlobal);
-  }
-
-  const dependencies = new Map<string, PreparedChartDefaults>();
-  for (const resolved of resolveChartDependencies(chart)) {
-    const declaration = resolved.declaration;
-    const dependencyName = resolved.name;
-    const activationChild = getOwnRecordValue(activation, dependencyName);
-    if (activationChild !== undefined && !isRecord(activationChild)) {
-      throw new Error(`type mismatch on chart dependency ${JSON.stringify(dependencyName)}: expected a mapping`);
-    }
-    if (declaration && !dependencyEnabled(declaration, activation)) continue;
-
-    const defaultChild = getOwnRecordValue(defaults, dependencyName);
-    if (defaultChild !== undefined && !isRecord(defaultChild)) {
-      throw new Error(`type mismatch on chart dependency ${JSON.stringify(dependencyName)}: expected a mapping`);
-    }
-    const childDefaults = prepareChartDefaults(
-      resolved.chart,
-      isRecord(defaultChild) ? defaultChild : {},
-      isRecord(activationChild) ? activationChild : {},
-      isRecord(defaults.global) ? defaults.global : {},
-      isRecord(activation.global) ? activation.global : {},
-    );
-    setOwnRecordValue(defaults, dependencyName, childDefaults.values);
-    dependencies.set(dependencyName, childDefaults);
-    if (declaration) {
-      const importedValues = importDependencyValues(declaration, childDefaults.values);
-      if (Object.keys(importedValues).length > 0) {
-        defaults = mergeChartValues(importedValues, defaults);
-        for (const key of Object.keys(importedValues)) defaultKeys.add(key);
-      }
-    }
-  }
-
-  return { values: defaults, defaultKeys, dependencies };
+/** Formats rendered files as one YAML stream, sorted the way "helm template" prints them. */
+export function formatRenderedChart(rendered: ReadonlyMap<string, string>, options: FormatRenderedChartOptions = {}): string {
+  const { crds, manifests, hooks } = collectRenderedDocuments(rendered, options);
+  const manifest = [...crds, ...manifests].map(({ source, content }) => formatManifest(source, content)).join("");
+  const output = formatTemplateOutput(manifest, hooks, options.releaseManifest);
+  if (options.showOnly === undefined || options.showOnly.length === 0) return output;
+  return selectManifests(output, options.showOnly).output || "\n";
 }
 
-function coalescePreparedChartValues(
-  chart: HelmChart,
-  preparedDefaults: PreparedChartDefaults,
-  overrides: Values,
-  inheritedGlobal: Values,
-  isRoot = false,
-): Values {
-  const values = mergeChartValues(preparedDefaults.values, overrides);
-  if (!isRoot || Object.keys(inheritedGlobal).length > 0) {
-    values.global = mergeChartValues(isRecord(values.global) ? values.global : {}, inheritedGlobal);
-  }
-
-  for (const resolved of resolveChartDependencies(chart)) {
-    const declaration = resolved.declaration;
-    const dependencyName = resolved.name;
-    if (declaration && !dependencyEnabled(declaration, values)) continue;
-    const userValue = getOwnRecordValue(overrides, dependencyName);
-    const currentValue = getOwnRecordValue(values, dependencyName);
-    const defaultedNullOverride = userValue === null && preparedDefaults.defaultKeys.has(dependencyName);
-    if ((userValue !== undefined && !defaultedNullOverride && !isRecord(userValue)) || (currentValue !== undefined && !isRecord(currentValue))) {
-      throw new Error(`type mismatch on chart dependency ${JSON.stringify(dependencyName)}: expected a mapping`);
-    }
-    const childDefaults = preparedDefaults.dependencies.get(dependencyName);
-    if (!childDefaults) continue;
-    const parentGlobal = isRecord(values.global) ? values.global : {};
-    setOwnRecordValue(values, dependencyName, coalescePreparedChartValues(
-      resolved.chart,
-      childDefaults,
-      isRecord(userValue) ? userValue : {},
-      parentGlobal,
-    ));
-  }
-
-  return values;
+/** Combines a release's manifest and hooks into the text that "helm template" prints. */
+export function formatTemplateOutput(manifest: string, hooks: readonly RenderedHook[], releaseManifest = false): string {
+  const hookText = hooks.map((hook) => formatManifest(hook.path, hook.manifest)).join("");
+  return releaseManifest ? `${manifest}${hookText}` : `${trimGoSpace(manifest)}\n${hookText}`;
 }
 
-export function enabledChartDependencies(chart: HelmChart, values: Values): ResolvedChartDependency[] {
-  return resolveChartDependencies(chart).filter(({ declaration }) => !declaration || dependencyEnabled(declaration, values));
+export interface SelectedManifests {
+  readonly output: string;
+  /** The first pattern that matched nothing. */
+  readonly missingPattern?: string;
 }
 
-function resolveChartDependencies(chart: HelmChart): ResolvedChartDependency[] {
-  const dependencies: ResolvedChartDependency[] = [];
-  const matched = new Set<number>();
-  const declarations = Array.isArray(chart.metadata.dependencies)
-    ? chart.metadata.dependencies.filter(isChartDependency)
-    : [];
-  for (const declaration of declarations) {
-    const index = chart.dependencies.findIndex((dependency) => {
-      const actualVersion = parseHelmVersion(dependency.metadata.version);
-      return dependency.metadata.name === declaration.name &&
-        validHelmConstraint(declaration.version) &&
-        actualVersion !== undefined &&
-        satisfiesHelmVersion(actualVersion, declaration.version);
-    });
-    if (index < 0) continue;
-    const dependency = chart.dependencies[index];
-    if (!dependency) continue;
-    matched.add(index);
-    dependencies.push({ chart: dependency, declaration, name: declaration.alias || dependency.metadata.name });
-  }
-  chart.dependencies.forEach((dependency, index) => {
-    if (!matched.has(index)) dependencies.push({ chart: dependency, name: dependency.metadata.name });
+/** Picks the documents that "helm template --show-only" prints, in the order of the patterns. */
+export function selectManifests(output: string, patterns: readonly string[]): SelectedManifests {
+  const documents = splitManifests(output).flatMap((content) => {
+    const source = /# Source: [^/]+\/([^\n]+)/u.exec(content)?.[1];
+    return source === undefined ? [] : [{ source, content }];
   });
-  return dependencies;
-}
-
-function importDependencyValues(dependency: ChartDependency, childValues: Values): Values {
-  const imports = dependency["import-values"];
-  if (!Array.isArray(imports)) return {};
-  let result: Values = {};
-  for (const definition of imports) {
-    let imported: Values | undefined;
-    if (typeof definition === "string") {
-      const value = lookupValuePath(childValues, `exports.${definition}`);
-      if (isRecord(value)) imported = value;
-    } else if (isRecord(definition) && typeof definition.child === "string" && typeof definition.parent === "string") {
-      const value = lookupValuePath(childValues, definition.child);
-      if (isRecord(value)) imported = pathToMap(definition.parent, value);
-    }
-    if (imported) result = mergeChartValues(imported, result);
-  }
-  return result;
-}
-
-function pathToMap(valuePath: string, value: Values): Values {
-  if (valuePath === ".") return value;
-  const segments = valuePath.split(".");
-  let result = value;
-  for (const segment of [...segments].reverse()) result = { [segment]: result };
-  return result;
-}
-
-function dependencyEnabled(dependency: ChartDependency, values: Values): boolean {
-  let enabled = true;
-  if (dependency.tags?.length && isRecord(values.tags)) {
-    const tags = values.tags;
-    const tagValues = dependency.tags.filter((tag) => typeof tags[tag] === "boolean").map((tag) => tags[tag]);
-    const hasTrue = tagValues.includes(true);
-    const hasFalse = tagValues.includes(false);
-    if (!hasTrue && hasFalse) enabled = false;
-    else if (hasTrue || !hasFalse) enabled = true;
-  }
-  if (dependency.condition) {
-    for (const pathValue of dependency.condition.split(",").map((entry) => entry.trim()).filter(Boolean)) {
-      const candidate = lookupValuePath(values, pathValue);
-      if (typeof candidate === "boolean") {
-        enabled = candidate;
-        break;
-      }
-    }
-  }
-  return enabled;
-}
-
-function lookupValuePath(values: Values, pathValue: string): unknown {
-  let current: unknown = values;
-  for (const segment of pathValue.split(".")) {
-    if (!isRecord(current) || !Object.hasOwn(current, segment)) return undefined;
-    current = current[segment];
-  }
-  return current;
-}
-
-function isRecord(value: unknown): value is Values {
-  return value !== null && typeof value === "object" && !Array.isArray(value) && !(value instanceof Number);
-}
-
-function wrapTemplateFloat64Values(value: unknown): unknown {
-  if (typeof value === "number") return new Number(value);
-  if (Array.isArray(value)) return value.map(wrapTemplateFloat64Values);
-  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, wrapTemplateFloat64Values(child)]));
-  return value;
-}
-
-function withoutNullValues(values: Values): Values {
-  const result: Values = {};
-  for (const [key, value] of Object.entries(values)) {
-    if (value === null) continue;
-    setOwnRecordValue(result, key, isRecord(value) ? withoutNullValues(value) : Array.isArray(value) ? value.map((item) => isRecord(item) ? withoutNullValues(item) : item) : structuredClone(value));
-  }
-  return result;
-}
-
-function getOwnRecordValue(record: Values, key: string): unknown {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
-}
-
-function setOwnRecordValue(record: Values, key: string, value: unknown): void {
-  Object.defineProperty(record, key, { value, writable: true, enumerable: true, configurable: true });
-}
-
-function isChartDependency(value: unknown): value is ChartDependency {
-  return isRecord(value) && typeof value.name === "string" && typeof value.version === "string";
-}
-
-export function selectRenderedTemplates(
-  rendered: ReadonlyMap<string, string>,
-  patterns: readonly string[],
-  options: { skipHooks?: boolean; skipTests?: boolean } = {},
-): { readonly rendered: Map<string, string>; readonly missingPatterns: string[] } {
-  const files = [...rendered];
-  const selected = new Map<string, string>();
-  const missingPatterns: string[] = [];
+  let selected = "";
   for (const pattern of patterns) {
-    const matches = files.filter(([source]) => {
-      if (path.posix.basename(source) === "NOTES.txt") return false;
-      const renderedFile = rendered.get(source) ?? "";
-      if (renderedFile.trim() === "" || !hasIncludedManifest(renderedFile, options)) return false;
-      const separator = source.indexOf("/");
-      const chartRelativePath = separator < 0 ? source : source.slice(separator + 1);
-      return matchHelmTemplatePath(pattern, chartRelativePath);
-    });
-    if (matches.length === 0) {
-      missingPatterns.push(pattern);
-      continue;
-    }
-    for (const [source, content] of matches) if (!selected.has(source)) selected.set(source, content);
+    const matches = documents.filter(({ source }) => matchGoPath(pattern, source));
+    if (matches.length === 0) return { output: selected, missingPattern: pattern };
+    for (const { content } of matches) selected += `---\n${content}\n`;
   }
-  return { rendered: selected, missingPatterns };
-}
-
-export function selectRenderedManifestOutput(
-  manifest: string,
-  patterns: readonly string[],
-): { readonly output: string; readonly missingPatterns: string[] } {
-  const documents = manifest.split(/(?=^---[ \t]*\r?\n# Source: )/mu).filter((document) => document.trim() !== "");
-  const output: string[] = [];
-  const missingPatterns: string[] = [];
-  for (const pattern of patterns) {
-    const matches = documents.filter((document) => {
-      const source = /^---[ \t]*\r?\n# Source: ([^\r\n]+)/u.exec(document)?.[1];
-      if (source === undefined) return false;
-      const separator = source.indexOf("/");
-      const chartRelativePath = separator < 0 ? source : source.slice(separator + 1);
-      return matchHelmTemplatePath(pattern, chartRelativePath);
-    });
-    if (matches.length === 0) missingPatterns.push(pattern);
-    else output.push(...matches);
-  }
-  return { output: output.length === 0 ? "\n" : output.join(""), missingPatterns };
-}
-
-function hasIncludedManifest(renderedFile: string, options: { skipHooks?: boolean; skipTests?: boolean }): boolean {
-  const parts = renderedFile.split(/^---\s*$/mu).map((part) => part.replace(/^\s+/u, "")).filter((part) => part.trim() !== "");
-  return parts.some((part) => {
-    const parsed = parseManifestHeader(part);
-    return !(options.skipHooks && parsed.hook) && !(options.skipTests && parsed.testHook);
-  });
-}
-
-export function formatRenderedChart(
-  rendered: ReadonlyMap<string, string>,
-  options: { includeNotes?: boolean; skipHooks?: boolean; skipTests?: boolean; showOnly?: readonly string[]; releaseManifest?: boolean } = {},
-): string {
-  const documents = collectRenderedDocuments(rendered, options.includeNotes ?? false);
-  const sortedFiles = [...rendered].sort(([left], [right]) => compareUtf8(left, right));
-
-  if (options.showOnly && options.showOnly.length > 0) {
-    let output = "";
-    const finalRegularManifest = documents
-      .filter((document) => !document.crd && !document.hook)
-      .sort(compareRenderedManifests)
-      .at(-1);
-    for (const pattern of options.showOnly) {
-      const matchingSources = new Set(sortedFiles.flatMap(([source]) => {
-        if (path.posix.basename(source) === "NOTES.txt" || (rendered.get(source) ?? "").trim() === "") return [];
-        const separator = source.indexOf("/");
-        const chartRelativePath = separator < 0 ? source : source.slice(separator + 1);
-        return matchHelmTemplatePath(pattern, chartRelativePath) ? [source] : [];
-      }));
-      const matches = documents.filter((document) => matchingSources.has(document.source) &&
-        !(options.skipHooks && document.hook) && !(options.skipTests && document.testHook));
-      matches.sort(compareRenderedManifests);
-      output += matches.map((document) => {
-        const isFinalRegularManifest = document === finalRegularManifest;
-        const body = isFinalRegularManifest ? document.text.trimEnd() : document.text;
-        return `---\n# Source: ${document.source}\n${body}\n\n`;
-      }).join("");
-    }
-    return output === "" ? "\n" : output;
-  }
-
-  const included = documents.filter((document) => !(options.skipHooks && document.hook) && !(options.skipTests && document.testHook));
-  included.sort((left, right) => {
-    if (left.crd !== right.crd) return left.crd ? -1 : 1;
-    if (left.hook !== right.hook) return left.hook ? 1 : -1;
-    const kindOrder = kindRank(left.kind) - kindRank(right.kind);
-    return kindOrder || (kindRank(left.kind) === installOrder.length ? compareUtf8(left.kind, right.kind) : 0);
-  });
-
-  const manifests = included.filter((document) => !document.hook)
-    .map(({ source, text }) => `---\n# Source: ${source}\n${text}\n`).join("");
-  const hooks = included.filter((document) => document.hook)
-    .map(({ source, text }) => `---\n# Source: ${source}\n${text}\n`).join("");
-  if (options.releaseManifest) return `${manifests}${hooks}`;
-  if (manifests === "" && hooks === "") return "\n";
-  if (hooks !== "") return `${manifests.trimEnd()}\n${hooks}`;
-  return `${manifests.trimEnd()}\n`;
+  return { output: selected };
 }
 
 export function getRenderedChartNotes(
@@ -646,77 +267,97 @@ export function getRenderedChartNotes(
   return notes;
 }
 
-function collectRenderedDocuments(rendered: ReadonlyMap<string, string>, includeNotes: boolean): RenderedManifestDocument[] {
-  const documents: RenderedManifestDocument[] = [];
-  const sortedFiles = [...rendered].sort(([left], [right]) => compareUtf8(left, right));
-  for (const [source, renderedFile] of sortedFiles) {
-    if (!includeNotes && path.posix.basename(source) === "NOTES.txt") continue;
-    if (renderedFile.trim() === "") continue;
-    const parts = renderedFile.split(/^---\s*$/mu).map((part) => part.replace(/^\s+/u, "")).filter((part) => part.trim() !== "");
-    for (const part of parts) {
-      const parsed = parseManifestHeader(part);
-      documents.push({
-        source,
-        text: part,
-        kind: parsed.kind,
-        name: parsed.name,
-        hook: parsed.hook,
-        testHook: parsed.testHook,
-        crd: /^[^/]+\/(?:charts\/[^/]+\/)*crds\//u.test(source),
-      });
-    }
+const crdSourcePattern = /^[^/]+\/(?:charts\/[^/]+\/)*crds\//u;
+
+interface RenderedDocuments {
+  readonly crds: readonly { readonly source: string; readonly content: string }[];
+  readonly manifests: readonly RenderedManifest[];
+  readonly hooks: readonly RenderedHook[];
+}
+
+function collectRenderedDocuments(rendered: ReadonlyMap<string, string>, options: FormatRenderedChartOptions): RenderedDocuments {
+  const templates = new Map<string, string>();
+  const crds: { readonly source: string; readonly content: string }[] = [];
+  for (const [source, content] of rendered) {
+    if (crdSourcePattern.test(source)) crds.push({ source, content });
+    else if (options.includeNotes || !source.endsWith("NOTES.txt")) templates.set(source, content);
   }
-  return documents;
+  const { hooks, manifests } = sortManifests(templates, options);
+  return {
+    crds,
+    manifests,
+    hooks: options.skipHooks ? [] : hooks.filter((hook) => !(options.skipTests && isTestHook(hook))),
+  };
+}
+
+export function isTestHook(hook: RenderedHook): boolean {
+  return hook.events.includes("test");
 }
 
 export async function writeRenderedChart(
   rendered: ReadonlyMap<string, string>,
   options: WriteRenderedChartOptions,
 ): Promise<string[]> {
-  const requestedRoot = path.resolve(options.outputDir);
-  await mkdir(requestedRoot, { recursive: true });
-  const outputRoot = await realpath(requestedRoot);
-  const releaseRoot = options.useReleaseName
-    ? path.resolve(outputRoot, options.releaseName ?? "release-name")
-    : outputRoot;
-  ensurePathWithin(outputRoot, releaseRoot);
-
-  const documents = collectRenderedDocuments(rendered, false)
-    .filter((document) => !(options.skipHooks && document.hook) && !(options.skipTests && document.testHook))
-    .sort(compareRenderedManifests);
-  const writtenFiles = new Set<string>();
+  const { crds, manifests, hooks } = collectRenderedDocuments(rendered, options);
+  const releaseDirectory = options.useReleaseName ? options.releaseName ?? "release-name" : "";
+  const written = new Set<string>();
   const outputPaths: string[] = [];
-  for (const document of documents) {
-    const base = document.crd ? outputRoot : releaseRoot;
-    const outputPath = path.resolve(base, ...document.source.split("/"));
-    ensurePathWithin(base, outputPath);
-    await mkdir(path.dirname(outputPath), { recursive: true });
-    const realParent = await realpath(path.dirname(outputPath));
-    ensurePathWithin(outputRoot, realParent);
-    try {
-      if ((await lstat(outputPath)).isSymbolicLink()) {
-        throw new Error(`render output target ${outputPath} is a symbolic link`);
-      }
-    } catch (error) {
-      if (!isMissingPath(error)) throw error;
-    }
-
-    let append = writtenFiles.has(outputPath);
-    if (!append && document.hook) {
-      try {
-        await lstat(outputPath);
-        append = true;
-      } catch (error) {
-        if (!isMissingPath(error)) throw error;
-      }
-    }
-    await writeFile(outputPath, `---\n# Source: ${document.source}\n${document.text}\n`, { flag: append ? "a" : "w" });
-    writtenFiles.add(outputPath);
-    outputPaths.push(path.join(document.crd ? options.outputDir : options.useReleaseName
-      ? path.join(options.outputDir, options.releaseName ?? "release-name")
-      : options.outputDir, ...document.source.split("/")));
+  const write = async (directory: string, source: string, content: string, append: boolean): Promise<void> => {
+    outputPaths.push(await writeRenderedFile({ outputDir: options.outputDir, directory, source, content, append }));
+    written.add(source);
+  };
+  await mkdir(options.outputDir, { recursive: true });
+  // Helm leaves the release name out of the path of a CRD.
+  for (const { source, content } of crds) await write("", source, content, written.has(source));
+  for (const { source, content } of manifests) await write(releaseDirectory, source, content, written.has(source));
+  for (const hook of hooks) {
+    const exists = await pathExists(path.join(options.outputDir, releaseDirectory, hook.path));
+    await write(releaseDirectory, hook.path, hook.manifest, exists);
   }
   return outputPaths;
+}
+
+export interface RenderedFile {
+  readonly outputDir: string;
+  /** A directory inside outputDir, or an empty string. */
+  readonly directory: string;
+  readonly source: string;
+  readonly content: string;
+  readonly append: boolean;
+}
+
+/** Writes one rendered document below outputDir and returns its path. It never follows symbolic links out of there. */
+export async function writeRenderedFile(file: RenderedFile): Promise<string> {
+  await mkdir(file.outputDir, { recursive: true });
+  const outputRoot = await realpath(file.outputDir);
+  const base = path.resolve(outputRoot, file.directory);
+  ensurePathWithin(outputRoot, base);
+  const outputPath = path.resolve(base, file.source);
+  ensurePathWithin(base, outputPath);
+  await mkdir(path.dirname(outputPath), { recursive: true });
+  ensurePathWithin(outputRoot, await realpath(path.dirname(outputPath)));
+  if (await isSymbolicLink(outputPath)) throw new Error(`render output target ${outputPath} is a symbolic link`);
+  await writeFile(outputPath, formatManifest(file.source, file.content), { flag: file.append ? "a" : "w" });
+  return path.join(file.outputDir, file.directory, file.source);
+}
+
+async function isSymbolicLink(fileName: string): Promise<boolean> {
+  try {
+    return (await lstat(fileName)).isSymbolicLink();
+  } catch (error) {
+    if (isMissingPath(error)) return false;
+    throw error;
+  }
+}
+
+export async function pathExists(fileName: string): Promise<boolean> {
+  try {
+    await lstat(fileName);
+    return true;
+  } catch (error) {
+    if (isMissingPath(error)) return false;
+    throw error;
+  }
 }
 
 function ensurePathWithin(root: string, target: string): void {
@@ -730,309 +371,9 @@ function isMissingPath(error: unknown): boolean {
   return error !== null && typeof error === "object" && "code" in error && error.code === "ENOENT";
 }
 
-function compareRenderedManifests(
-  left: { readonly crd: boolean; readonly hook: boolean; readonly kind: string; readonly source: string },
-  right: { readonly crd: boolean; readonly hook: boolean; readonly kind: string; readonly source: string },
-): number {
-  if (left.crd !== right.crd) return left.crd ? -1 : 1;
-  if (left.hook !== right.hook) return left.hook ? 1 : -1;
-  const kindOrder = kindRank(left.kind) - kindRank(right.kind);
-  return kindOrder || (kindRank(left.kind) === installOrder.length ? compareUtf8(left.kind, right.kind) : 0) || compareUtf8(left.source, right.source);
-}
-
-function metadataToTemplateMap(chart: HelmChart, values: Values, isRoot: boolean): Record<string, unknown> {
-  const metadata = chart.metadata;
-  const result: Record<string, unknown> = {
-    APIVersion: metadata.apiVersion,
-    Annotations: metadata.annotations === undefined
-      ? null
-      : Object.fromEntries(Object.entries(metadata.annotations).sort(([left], [right]) => compareUtf8(left, right))),
-    AppVersion: metadata.appVersion ?? "",
-    Condition: metadata.condition ?? "",
-    Dependencies: (metadata.dependencies ?? [])
-      .filter(isChartDependency)
-      .filter((dependency) => dependencyEnabled(dependency, values))
-      .map(templateDependencyMetadata),
-    Deprecated: metadata.deprecated ?? false,
-    Description: metadata.description ?? "",
-    Home: metadata.home ?? "",
-    Icon: metadata.icon ?? "",
-    IsRoot: isRoot,
-    Keywords: metadata.keywords ?? [],
-    KubeVersion: metadata.kubeVersion ?? "",
-    Maintainers: (metadata.maintainers ?? []).map((maintainer) => ({
-      Email: maintainer.email ?? "",
-      Name: maintainer.name ?? "",
-      URL: maintainer.url ?? "",
-    })),
-    Name: metadata.name,
-    Sources: metadata.sources ?? [],
-    Tags: metadata.tags ?? "",
-    Type: metadata.type ?? "",
-    Version: metadata.version,
-  };
-  return result;
-}
-
-function templateDependencyMetadata(dependency: ChartDependency): Record<string, unknown> {
-  const importValues = (dependency["import-values"] ?? []).flatMap((definition): Record<string, string>[] => {
-    if (typeof definition === "string") return [{ child: `exports.${definition}`, parent: "." }];
-    if (isRecord(definition)) {
-      return [{
-        child: formatDependencyImportValue(definition.child),
-        parent: formatDependencyImportValue(definition.parent),
-      }];
-    }
-    return [];
-  });
-  return {
-    Alias: dependency.alias ?? "",
-    Condition: dependency.condition ?? "",
-    Enabled: true,
-    ImportValues: importValues,
-    Name: dependency.alias || dependency.name,
-    Repository: dependency.repository ?? "",
-    Tags: dependency.tags ?? [],
-    Version: dependency.version ?? "",
-  };
-}
-
-function formatDependencyImportValue(value: unknown): string {
-  if (value === null || value === undefined) return "<nil>";
-  if (Array.isArray(value)) return `[${value.map(formatDependencyImportValue).join(" ")}]`;
-  if (isRecord(value)) {
-    return `map[${Object.keys(value).sort().map((key) => `${key}:${formatDependencyImportValue(value[key])}`).join(" ")}]`;
-  }
-  return String(value);
-}
-
-function makeCapabilities(
-  kubeVersion: string,
-  additionalVersions: readonly string[] = [],
-  serverVersions?: readonly string[],
-): Record<string, unknown> {
-  const version = semver.parse(parseHelmVersion(kubeVersion) ?? "");
-  if (!version) throw new Error(`invalid Kubernetes version ${JSON.stringify(kubeVersion)}`);
-  const defaultVersions = [
-    "v1",
-    "admissionregistration.k8s.io/v1",
-    "admissionregistration.k8s.io/v1alpha1",
-    "admissionregistration.k8s.io/v1beta1",
-    "internal.apiserver.k8s.io/v1alpha1",
-    "apps/v1",
-    "apps/v1beta1",
-    "apps/v1beta2",
-    "authentication.k8s.io/v1",
-    "authentication.k8s.io/v1alpha1",
-    "authentication.k8s.io/v1beta1",
-    "authorization.k8s.io/v1",
-    "authorization.k8s.io/v1beta1",
-    "autoscaling/v1",
-    "autoscaling/v2",
-    "batch/v1",
-    "batch/v1beta1",
-    "certificates.k8s.io/v1",
-    "certificates.k8s.io/v1beta1",
-    "certificates.k8s.io/v1alpha1",
-    "coordination.k8s.io/v1alpha2",
-    "coordination.k8s.io/v1beta1",
-    "coordination.k8s.io/v1",
-    "discovery.k8s.io/v1",
-    "discovery.k8s.io/v1beta1",
-    "events.k8s.io/v1",
-    "events.k8s.io/v1beta1",
-    "extensions/v1beta1",
-    "flowcontrol.apiserver.k8s.io/v1",
-    "flowcontrol.apiserver.k8s.io/v1beta1",
-    "flowcontrol.apiserver.k8s.io/v1beta2",
-    "flowcontrol.apiserver.k8s.io/v1beta3",
-    "lifecycle.k8s.io/v1alpha1",
-    "networking.k8s.io/v1",
-    "networking.k8s.io/v1beta1",
-    "node.k8s.io/v1",
-    "node.k8s.io/v1alpha1",
-    "node.k8s.io/v1beta1",
-    "policy/v1",
-    "policy/v1beta1",
-    "rbac.authorization.k8s.io/v1",
-    "rbac.authorization.k8s.io/v1beta1",
-    "rbac.authorization.k8s.io/v1alpha1",
-    "resource.k8s.io/v1",
-    "resource.k8s.io/v1beta2",
-    "resource.k8s.io/v1beta1",
-    "resource.k8s.io/v1alpha3",
-    "scheduling.k8s.io/v1alpha3",
-    "scheduling.k8s.io/v1beta1",
-    "scheduling.k8s.io/v1",
-    "storage.k8s.io/v1beta1",
-    "storage.k8s.io/v1",
-    "storage.k8s.io/v1alpha1",
-    "storagemigration.k8s.io/v1",
-    "storagemigration.k8s.io/v1beta1",
-    "apiextensions.k8s.io/v1beta1",
-    "apiextensions.k8s.io/v1",
-  ];
-  const versions = [
-    ...(serverVersions ?? defaultVersions),
-    ...additionalVersions,
-  ];
-  const normalizedVersion = kubeVersion.split(/[-+]/u, 1)[0] ?? kubeVersion;
-  const kubeVersionValue = markGoStruct({
-    Version: kubeVersion.startsWith("v") ? kubeVersion : `v${kubeVersion}`,
-    GitVersion: kubeVersion.startsWith("v") ? kubeVersion : `v${kubeVersion}`,
-    String: normalizedVersion,
-    Major: String(version.major),
-    Minor: String(version.minor),
-  }, [
-    ["Version", "Version", "version"],
-    ["Major", "Major", "major"],
-    ["Minor", "Minor", "minor"],
-  ], `{${kubeVersion} ${normalizedVersion} ${version.major} ${version.minor}}`);
-  const helmVersion = markGoStruct({ ...HELM_VERSION_INFO }, [
-    ["Version", "version", "version", true],
-    ["GitCommit", "git_commit", "gitcommit", true],
-    ["GitTreeState", "git_tree_state", "gittreestate", true],
-    ["GoVersion", "go_version", "goversion", true],
-    ["KubeClientVersion", "kube_client_version", "kubeclientversion"],
-  ]);
-  return markGoStruct({
-    KubeVersion: kubeVersionValue,
-    APIVersions: Object.assign(versions, {
-      __templateMethods: { Has: (args: unknown[]) => versions.includes(String(args[0] ?? "")) },
-    }),
-    HelmVersion: helmVersion,
-  }, [
-    ["KubeVersion", "KubeVersion", "kubeversion"],
-    ["APIVersions", "APIVersions", "apiversions"],
-    ["HelmVersion", "HelmVersion", "helmversion"],
-  ]);
-}
-
-function makeFilesObject(files: readonly ChartFile[]): Record<string, unknown> {
-  return makeFilesObjectFromMap(new Map(files.map((file) => [file.name, file.data])));
-}
-
-function makeFilesObjectFromMap(fileMap: ReadonlyMap<string, Buffer>): Record<string, unknown> {
-  const files = Object.fromEntries(fileMap) as Record<string, unknown>;
-  const methods = {
-    Get: (args: unknown[]) => fileMap.get(String(args[0] ?? ""))?.toString("utf8") ?? "",
-    GetBytes: (args: unknown[]) => fileMap.get(String(args[0] ?? "")) ?? Buffer.alloc(0),
-    Glob: (args: unknown[]) => {
-      const pattern = String(args[0] ?? "");
-      try {
-        return makeFilesObjectFromMap(new Map([...fileMap].filter(([name]) => globMatch(pattern, name))));
-      } catch {
-        return makeFilesObjectFromMap(fileMap);
-      }
-    },
-    AsConfig: (args: unknown[]) => {
-      const glob = args[0] === undefined ? "**" : String(args[0]);
-      const config: Record<string, string> = Object.create(null) as Record<string, string>;
-      for (const [name, data] of fileMap) if (globMatch(glob, name)) config[path.posix.basename(name)] = data.toString("utf8");
-      return stringifyHelmYaml(config);
-    },
-    AsSecrets: (args: unknown[]) => {
-      const glob = args[0] === undefined ? "**" : String(args[0]);
-      const secrets: Record<string, string> = Object.create(null) as Record<string, string>;
-      for (const [name, data] of fileMap) if (globMatch(glob, name)) secrets[path.posix.basename(name)] = data.toString("base64");
-      return stringifyHelmYaml(secrets);
-    },
-    Lines: (args: unknown[]) => {
-      const data = fileMap.get(String(args[0] ?? ""));
-      if (!data?.length) return [];
-      const text = data.toString("utf8");
-      return (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
-    },
-  };
-  Object.defineProperty(files, "__templateMethods", { value: methods, enumerable: false });
-  return files;
-}
-
-function globMatch(pattern: string, name: string): boolean {
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/gu, "\\$&")
-    .replaceAll("**", "\u0000")
-    .replaceAll("*", "[^/]*")
-    .replaceAll("\u0000", ".*")
-    .replaceAll("?", "[^/]");
-  return new RegExp(`^${escaped}$`, "u").test(name);
-}
-
-function normalizeKubeVersion(version: string): string {
-  const normalized = parseHelmVersion(version);
-  if (!normalized) throw new Error(`invalid Kubernetes version ${JSON.stringify(version)}`);
-  return version.startsWith("v") ? version : `v${version}`;
-}
-
-function validateKubeVersion(chart: HelmChart, kubeVersion: string): void {
+function validateKubeVersion(chart: HelmChart, kubeVersion: KubeVersion): void {
   const constraint = chart.metadata.kubeVersion;
-  if (!constraint) return;
-  if (!validHelmConstraint(constraint)) throw new Error(`chart Kubernetes version constraint ${JSON.stringify(constraint)} is invalid`);
-  if (!satisfiesHelmVersion(kubeVersion, constraint)) {
-    throw new Error(`chart requires Kubernetes version ${constraint}, but ${kubeVersion} is configured`);
+  if (constraint && !isCompatibleRange(constraint, getComparableVersion(kubeVersion))) {
+    throw new Error(`chart requires kubeVersion: ${constraint} which is incompatible with Kubernetes ${kubeVersion.version}`);
   }
-}
-
-function parseManifestHeader(source: string): { kind: string; name: string; hook: boolean; testHook: boolean } {
-  try {
-    const parsed = parseYamlDocument(source, "rendered manifest");
-    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const document = parsed as Record<string, unknown>;
-      const metadata = document.metadata;
-      const name = metadata !== null && typeof metadata === "object" && !Array.isArray(metadata)
-        ? String((metadata as Record<string, unknown>).name ?? "")
-        : "";
-      const annotations = metadata !== null && typeof metadata === "object" && !Array.isArray(metadata)
-        ? (metadata as Record<string, unknown>).annotations
-        : undefined;
-      const hook = annotations !== null && typeof annotations === "object" && !Array.isArray(annotations) &&
-        typeof (annotations as Record<string, unknown>)["helm.sh/hook"] === "string";
-      const hookEvents = hook ? String((annotations as Record<string, unknown>)["helm.sh/hook"]).split(",").map((entry) => entry.trim().toLowerCase()) : [];
-      const testHook = hookEvents.some((event) => event === "test" || event === "test-success");
-      return { kind: String(document.kind ?? ""), name, hook, testHook };
-    }
-  } catch {
-    const kind = /^\s*kind:\s*([^\s#]+)/mu.exec(source)?.[1] ?? "";
-    const name = /^\s*name:\s*([^\s#]+)/mu.exec(source)?.[1] ?? "";
-    const hook = /helm\.sh\/hook\s*:/u.test(source);
-    const testHook = /helm\.sh\/hook\s*:\s*["']?(?:test|test-success)(?:\s*,|["']?\s*$)/mu.test(source);
-    return { kind, name, hook, testHook };
-  }
-  return { kind: "", name: "", hook: false, testHook: false };
-}
-
-function matchHelmTemplatePath(pattern: string, source: string): boolean {
-  let expression = "^";
-  for (let index = 0; index < pattern.length; index += 1) {
-    const character = pattern[index] ?? "";
-    if (character === "\\") {
-      const escaped = pattern[index + 1];
-      if (escaped === undefined) return false;
-      expression += escaped.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-      index += 1;
-    } else if (character === "*") expression += "[^/]*";
-    else if (character === "?") expression += "[^/]";
-    else if (character === "[") {
-      const close = pattern.indexOf("]", index + 1);
-      if (close < 0) return false;
-      const classContents = pattern.slice(index + 1, close);
-      expression += `[${classContents.startsWith("!") ? `^${classContents.slice(1)}` : classContents}]`;
-      index = close;
-    } else expression += character.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  }
-  return new RegExp(`${expression}$`, "u").test(source);
-}
-
-const installOrder = [
-  "PriorityClass", "Namespace", "NetworkPolicy", "ResourceQuota", "LimitRange", "PodSecurityPolicy",
-  "PodDisruptionBudget", "ServiceAccount", "Secret", "SecretList", "ConfigMap", "StorageClass",
-  "PersistentVolume", "PersistentVolumeClaim", "CustomResourceDefinition", "ClusterRole", "ClusterRoleList",
-  "ClusterRoleBinding", "ClusterRoleBindingList", "Role", "RoleList", "RoleBinding", "RoleBindingList",
-  "Service", "DaemonSet", "Pod", "ReplicationController", "ReplicaSet", "Deployment", "HorizontalPodAutoscaler",
-  "StatefulSet", "Job", "CronJob", "IngressClass", "Ingress", "APIService", "MutatingWebhookConfiguration",
-  "ValidatingWebhookConfiguration",
-];
-const installRank = new Map(installOrder.map((kind, index) => [kind, index]));
-
-function kindRank(kind: string): number {
-  return installRank.get(kind) ?? installOrder.length;
 }

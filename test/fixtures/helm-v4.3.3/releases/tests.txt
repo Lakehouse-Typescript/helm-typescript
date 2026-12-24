@@ -1,0 +1,127 @@
+$ helm install rel web
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  NOTES:
+  x
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/tests/a.yaml","templates/tests/b.yaml","templates/tests/c.yaml"],"values":{"a":"1"}},"hooks":["test-a","test-b","test-c"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/tests/a.yaml","templates/tests/b.yaml","templates/tests/c.yaml"],"values":{"a":"1"}},"hooks":["test-a","test-b","test-c"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm test rel
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE:     test-a
+  Last Started:   TIME
+  Last Completed: TIME
+  Phase:          Succeeded
+  TEST SUITE:     test-b
+  Last Started:   TIME
+  Last Completed: TIME
+  Phase:          Succeeded
+  TEST SUITE:     test-c
+  Last Started:   TIME
+  Last Completed: TIME
+  Phase:          Succeeded
+> DELETE /api/v1/namespaces/default/pods/test-a application/json {"propagationPolicy":"Background"} -> 404
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/tests/a.yaml","templates/tests/b.yaml","templates/tests/c.yaml"],"values":{"a":"1"}},"hooks":["test-a Running","test-b","test-c"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /api/v1/namespaces/default/pods/test-a?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{"helm.sh/hook":"test"},"name":"test-a","namespace":"default"},"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/tests/a.yaml","templates/tests/b.yaml","templates/tests/c.yaml"],"values":{"a":"1"}},"hooks":["test-a Succeeded","test-b Running","test-c"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /api/v1/namespaces/default/pods/test-b?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{"helm.sh/hook":"test","helm.sh/hook-delete-policy":"hook-succeeded","helm.sh/hook-weight":"1"},"name":"test-b","namespace":"default"},"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}} -> 201
+> DELETE /apis/batch/v1/namespaces/default/jobs/test-c application/json {"propagationPolicy":"Background"} -> 404
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/tests/a.yaml","templates/tests/b.yaml","templates/tests/c.yaml"],"values":{"a":"1"}},"hooks":["test-a Succeeded","test-b Succeeded","test-c Running"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/test-c?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"test","helm.sh/hook-weight":"3"},"name":"test-c","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/tests/a.yaml","templates/tests/b.yaml","templates/tests/c.yaml"],"values":{"a":"1"}},"hooks":["test-a Succeeded","test-b Succeeded","test-c Succeeded"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> DELETE /api/v1/namespaces/default/pods/test-b application/json {"propagationPolicy":"Background"} -> 200
+
+$ helm test rel --logs
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE:     test-a
+  Last Started:   TIME
+  Last Completed: TIME
+  Phase:          Succeeded
+  TEST SUITE:     test-b
+  Last Started:   TIME
+  Last Completed: TIME
+  Phase:          Succeeded
+  TEST SUITE:     test-c
+  Last Started:   TIME
+  Last Completed: TIME
+  Phase:          Succeeded
+  
+  POD LOGS: test-a (main)
+  log of test-a/main
+  
+  POD LOGS: test-b (main)
+  log of test-b/main
+  
+> DELETE /api/v1/namespaces/default/pods/test-a application/json {"propagationPolicy":"Background"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/tests/a.yaml","templates/tests/b.yaml","templates/tests/c.yaml"],"values":{"a":"1"}},"hooks":["test-a Running","test-b Succeeded","test-c Succeeded"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /api/v1/namespaces/default/pods/test-a?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{"helm.sh/hook":"test"},"name":"test-a","namespace":"default"},"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/tests/a.yaml","templates/tests/b.yaml","templates/tests/c.yaml"],"values":{"a":"1"}},"hooks":["test-a Succeeded","test-b Running","test-c Succeeded"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /api/v1/namespaces/default/pods/test-b?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{"helm.sh/hook":"test","helm.sh/hook-delete-policy":"hook-succeeded","helm.sh/hook-weight":"1"},"name":"test-b","namespace":"default"},"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}} -> 201
+> DELETE /apis/batch/v1/namespaces/default/jobs/test-c application/json {"propagationPolicy":"Background"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/tests/a.yaml","templates/tests/b.yaml","templates/tests/c.yaml"],"values":{"a":"1"}},"hooks":["test-a Succeeded","test-b Succeeded","test-c Running"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /apis/batch/v1/namespaces/default/jobs/test-c?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"test","helm.sh/hook-weight":"3"},"name":"test-c","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/tests/a.yaml","templates/tests/b.yaml","templates/tests/c.yaml"],"values":{"a":"1"}},"hooks":["test-a Succeeded","test-b Succeeded","test-c Succeeded"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> GET /api/v1/namespaces/default/pods/test-a -> 200
+> GET /api/v1/namespaces/default/pods/test-a/log?container=main -> 200
+> GET /api/v1/namespaces/default/pods/test-b -> 200
+> GET /api/v1/namespaces/default/pods/test-b/log?container=main -> 200
+> DELETE /api/v1/namespaces/default/pods/test-b application/json {"propagationPolicy":"Background"} -> 200
+
+$ helm status rel
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  RESOURCES:
+  ==> v1/ConfigMap
+  NAME   DATA   AGE
+  one   1   5s
+  
+  
+  TEST SUITE:     test-a
+  Last Started:   TIME
+  Last Completed: TIME
+  Phase:          Succeeded
+  TEST SUITE:     test-b
+  Last Started:   TIME
+  Last Completed: TIME
+  Phase:          Succeeded
+  TEST SUITE:     test-c
+  Last Started:   TIME
+  Last Completed: TIME
+  Phase:          Succeeded
+  NOTES:
+  x
+> GET /api/v1/namespaces/default/configmaps/one?includeObject=Object -> 200
+
+$ helm test nope
+exit 1
+! Error: release: not found
+
+objects
+{"apiVersion":"batch/v1","kind":"Job","metadata":{"annotations":{"helm.sh/hook":"test","helm.sh/hook-weight":"3"},"generation":1,"managers":["helm Apply"],"name":"test-c","namespace":"default"},"spec":{"template":{"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}}}
+{"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managers":["helm Apply"],"name":"one","namespace":"default"}}
+{"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{"helm.sh/hook":"test"},"generation":1,"managers":["helm Apply"],"name":"test-a","namespace":"default"},"spec":{"containers":[{"image":"img","name":"main"}],"restartPolicy":"Never"}}
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":10,"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"managers":["Helm Update"],"name":"sh.helm.release.v1.rel.v1","namespace":"default"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/tests/a.yaml","templates/tests/b.yaml","templates/tests/c.yaml"],"values":{"a":"1"}},"hooks":["test-a Succeeded","test-b Succeeded","test-c Succeeded"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"}

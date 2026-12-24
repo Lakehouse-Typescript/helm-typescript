@@ -1,0 +1,21 @@
+$ helm install rel web --rollback-on-failure --set name=stuck
+exit 1
+  Release rel has been cancelled.
+! Error: INSTALLATION FAILED: release rel failed, and has been uninstalled due to rollback-on-failure being set: context canceled
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> GET /apis/apps/v1/namespaces/default/deployments/stuck -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml","templates/deploy.yaml","templates/new.yaml"],"values":{"a":"1","name":"web"}},"config":{"name":"stuck"},"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/cm.yaml","# Source: web/templates/deploy.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> PATCH /apis/apps/v1/namespaces/default/deployments/stuck?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"apps/v1","kind":"Deployment","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"stuck","namespace":"default"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"stuck"}},"template":{"metadata":{"labels":{"app":"stuck"}},"spec":{"containers":[{"image":"app:1","name":"app"}]}}}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"uninstalling","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/cm.yaml","templates/deploy.yaml","templates/new.yaml"],"values":{"a":"1","name":"web"}},"config":{"name":"stuck"},"info":{"deleted":"TIME","description":"Deletion in progress (or silently failed)","status":"uninstalling"},"manifest":["# Source: web/templates/cm.yaml","# Source: web/templates/deploy.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> GET /apis/apps/v1/namespaces/default/deployments/stuck -> 200
+> DELETE /apis/apps/v1/namespaces/default/deployments/stuck application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /api/v1/namespaces/default/configmaps/one application/json {"propagationPolicy":"Background"} -> 200
+> DELETE /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 -> 200
+
+$ helm list -a
+exit 1
+! Error: unknown shorthand flag: 'a' in -a
+
+objects

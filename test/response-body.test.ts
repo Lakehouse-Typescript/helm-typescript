@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { readdir } from "node:fs/promises";
 import os from "node:os";
-import path from "node:path";
 import test from "node:test";
 import { readBoundedResponseBody } from "../src/response-body.js";
 

@@ -1,0 +1,295 @@
+$ helm install rel web --dry-run=client
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: pending-install
+  REVISION: 1
+  DESCRIPTION: Dry run complete
+  TEST SUITE: None
+  HOOKS:
+  ---
+  # Source: web/templates/hook.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: hs
+    annotations:
+      helm.sh/hook: pre-install
+  data: {a: b}
+  
+  MANIFEST:
+  ---
+  # Source: web/templates/secret.yaml
+  apiVersion: v1
+  kind: Secret
+  metadata: {name: s}
+  stringData: {p: q}
+  
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '1'}
+  
+  
+  NOTES:
+  note
+
+$ helm install rel web --dry-run=server
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: pending-install
+  REVISION: 1
+  DESCRIPTION: Dry run complete
+  TEST SUITE: None
+  HOOKS:
+  ---
+  # Source: web/templates/hook.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: hs
+    annotations:
+      helm.sh/hook: pre-install
+  data: {a: b}
+  
+  MANIFEST:
+  ---
+  # Source: web/templates/secret.yaml
+  apiVersion: v1
+  kind: Secret
+  metadata: {name: s}
+  stringData: {p: q}
+  
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '1'}
+  
+  
+  NOTES:
+  note
+> GET /api/v1/namespaces/default/secrets/s -> 404
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+
+$ helm install rel web --dry-run
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: pending-install
+  REVISION: 1
+  DESCRIPTION: Dry run complete
+  TEST SUITE: None
+  HOOKS:
+  ---
+  # Source: web/templates/hook.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: hs
+    annotations:
+      helm.sh/hook: pre-install
+  data: {a: b}
+  
+  MANIFEST:
+  ---
+  # Source: web/templates/secret.yaml
+  apiVersion: v1
+  kind: Secret
+  metadata: {name: s}
+  stringData: {p: q}
+  
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '1'}
+  
+  
+  NOTES:
+  note
+! level=WARN msg="--dry-run is deprecated and should be replaced with '--dry-run=client'"
+
+$ helm install rel web --dry-run=server --hide-secret -o yaml
+exit 0
+  apply_method: ssa
+  chart:
+    files: null
+    lock: null
+    metadata:
+      apiVersion: v2
+      appVersion: "9"
+      name: web
+      version: 1.2.3
+    modtime: "TIME"
+    schema: null
+    schemamodtime: "TIME"
+    templates:
+    - data: bm90ZQ==
+      modtime: "TIME"
+      name: templates/NOTES.txt
+    - data: YXBpVmVyc2lvbjogdjEKa2luZDogQ29uZmlnTWFwCm1ldGFkYXRhOgogIG5hbWU6IG9uZQpkYXRhOiB7YTogJ3t7IC5WYWx1ZXMuYSB9fSd9Cg==
+      modtime: "TIME"
+      name: templates/cm.yaml
+    - data: YXBpVmVyc2lvbjogdjEKa2luZDogQ29uZmlnTWFwCm1ldGFkYXRhOgogIG5hbWU6IGhzCiAgYW5ub3RhdGlvbnM6CiAgICBoZWxtLnNoL2hvb2s6IHByZS1pbnN0YWxsCmRhdGE6IHthOiBifQo=
+      modtime: "TIME"
+      name: templates/hook.yaml
+    - data: YXBpVmVyc2lvbjogdjEKa2luZDogU2VjcmV0Cm1ldGFkYXRhOiB7bmFtZTogc30Kc3RyaW5nRGF0YToge3A6IHF9Cg==
+      modtime: "TIME"
+      name: templates/secret.yaml
+    values:
+      a: "1"
+  hooks:
+  - events:
+    - pre-install
+    kind: ConfigMap
+    last_run:
+      phase: ""
+    manifest: |
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: hs
+        annotations:
+          helm.sh/hook: pre-install
+      data: {a: b}
+    name: hs
+    path: web/templates/hook.yaml
+  info:
+    description: Dry run complete
+    first_deployed: "TIME"
+    last_deployed: "TIME"
+    notes: note
+    status: pending-install
+  manifest: |+
+    ---
+    # Source: web/templates/secret.yaml
+    # HIDDEN: The Secret output has been suppressed
+    ---
+    # Source: web/templates/cm.yaml
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: one
+    data: {a: '1'}
+  
+  name: rel
+  namespace: default
+  version: 1
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+
+$ helm install rel web --hide-secret
+exit 1
+! level=ERROR msg="hiding Kubernetes secrets requires a dry-run mode"
+! Error: INSTALLATION FAILED: hiding Kubernetes secrets requires a dry-run mode
+
+$ helm install rel web
+exit 0
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: deployed
+  REVISION: 1
+  DESCRIPTION: Install complete
+  TEST SUITE: None
+  NOTES:
+  note
+> GET /api/v1/namespaces/default/secrets/s -> 404
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"hooks":["hs"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> DELETE /api/v1/namespaces/default/configmaps/hs application/json {"propagationPolicy":"Background"} -> 404
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"hooks":["hs Running"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /api/v1/namespaces/default/configmaps/hs?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"b"},"kind":"ConfigMap","metadata":{"annotations":{"helm.sh/hook":"pre-install"},"name":"hs","namespace":"default"}} -> 201
+> PATCH /api/v1/namespaces/default/secrets/s?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"Secret","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"s","namespace":"default"},"stringData":{"p":"q"}} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"hooks":["hs Succeeded"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm upgrade rel web --dry-run=client --set a=2
+exit 0
+  Release "rel" has been upgraded. Happy Helming!
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: pending-upgrade
+  REVISION: 2
+  DESCRIPTION: Dry run complete
+  TEST SUITE: None
+  HOOKS:
+  ---
+  # Source: web/templates/hook.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: hs
+    annotations:
+      helm.sh/hook: pre-install
+  data: {a: b}
+  
+  MANIFEST:
+  ---
+  # Source: web/templates/secret.yaml
+  apiVersion: v1
+  kind: Secret
+  metadata: {name: s}
+  stringData: {p: q}
+  
+  ---
+  # Source: web/templates/cm.yaml
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: one
+  data: {a: '2'}
+  
+  
+  NOTES:
+  note
+
+$ helm upgrade rel web --dry-run=server --description words
+exit 0
+  Release "rel" has been upgraded. Happy Helming!
+  NAME: rel
+  LAST DEPLOYED: TIME
+  NAMESPACE: default
+  STATUS: pending-upgrade
+  REVISION: 2
+  DESCRIPTION: words
+  TEST SUITE: None
+  NOTES:
+  note
+
+$ helm upgrade rel web --dry-run=server --hide-secret -o json
+exit 0
+  {"name":"rel","info":{"first_deployed":"TIME","last_deployed":"TIME","description":"Dry run complete","status":"pending-upgrade","notes":"note"},"chart":{"metadata":{"name":"web","version":"1.2.3","apiVersion":"v2","appVersion":"9"},"lock":null,"templates":[{"name":"templates/NOTES.txt","data":"bm90ZQ==","modtime":"TIME"},{"name":"templates/cm.yaml","data":"YXBpVmVyc2lvbjogdjEKa2luZDogQ29uZmlnTWFwCm1ldGFkYXRhOgogIG5hbWU6IG9uZQpkYXRhOiB7YTogJ3t7IC5WYWx1ZXMuYSB9fSd9Cg==","modtime":"TIME"},{"name":"templates/hook.yaml","data":"YXBpVmVyc2lvbjogdjEKa2luZDogQ29uZmlnTWFwCm1ldGFkYXRhOgogIG5hbWU6IGhzCiAgYW5ub3RhdGlvbnM6CiAgICBoZWxtLnNoL2hvb2s6IHByZS1pbnN0YWxsCmRhdGE6IHthOiBifQo=","modtime":"TIME"},{"name":"templates/secret.yaml","data":"YXBpVmVyc2lvbjogdjEKa2luZDogU2VjcmV0Cm1ldGFkYXRhOiB7bmFtZTogc30Kc3RyaW5nRGF0YToge3A6IHF9Cg==","modtime":"TIME"}],"values":{"a":"1"},"schema":null,"schemamodtime":"TIME","files":null,"modtime":"TIME"},"manifest":"---\n# Source: web/templates/secret.yaml\n# HIDDEN: The Secret output has been suppressed\n---\n# Source: web/templates/cm.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: one\ndata: {a: '1'}\n\n","hooks":[{"name":"hs","kind":"ConfigMap","path":"web/templates/hook.yaml","manifest":"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: hs\n  annotations:\n    helm.sh/hook: pre-install\ndata: {a: b}\n","events":["pre-install"],"last_run":{"phase":""}}],"version":2,"namespace":"default","apply_method":"ssa"}
+
+$ helm rollback rel 1 --dry-run=client
+exit 0
+  Rollback was a success! Happy Helming!
+
+$ helm uninstall rel --dry-run
+exit 0
+  release "rel" uninstalled
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> GET /api/v1/namespaces/default/secrets/s -> 200
+
+$ helm history rel
+exit 0
+  REVISION	UPDATED	STATUS  	CHART    	APP VERSION	DESCRIPTION     
+  1       	TIME	deployed	web-1.2.3	9          	Install complete
+
+objects
+{"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managers":["helm Apply"],"name":"one","namespace":"default"}}
+{"apiVersion":"v1","data":{"a":"b"},"kind":"ConfigMap","metadata":{"annotations":{"helm.sh/hook":"pre-install"},"generation":1,"managers":["helm Apply"],"name":"hs","namespace":"default"}}
+{"apiVersion":"v1","kind":"Secret","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managers":["helm Apply"],"name":"s","namespace":"default"},"stringData":{"p":"q"}}
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":3,"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"managers":["Helm Update"],"name":"sh.helm.release.v1.rel.v1","namespace":"default"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"hooks":["hs Succeeded"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"}

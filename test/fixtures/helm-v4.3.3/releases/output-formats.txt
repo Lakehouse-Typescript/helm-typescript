@@ -1,0 +1,295 @@
+$ helm install rel web -o json --set x.y=1.50,b=true
+exit 0
+  {"name":"rel","info":{"first_deployed":"TIME","last_deployed":"TIME","description":"Install complete","status":"deployed","notes":"note"},"chart":{"metadata":{"name":"web","version":"1.2.3","apiVersion":"v2","appVersion":"9"},"lock":null,"templates":[{"name":"templates/NOTES.txt","data":"bm90ZQ==","modtime":"TIME"},{"name":"templates/cm.yaml","data":"YXBpVmVyc2lvbjogdjEKa2luZDogQ29uZmlnTWFwCm1ldGFkYXRhOgogIG5hbWU6IG9uZQpkYXRhOiB7YTogJ3t7IC5WYWx1ZXMuYSB9fSd9Cg==","modtime":"TIME"},{"name":"templates/hook.yaml","data":"YXBpVmVyc2lvbjogdjEKa2luZDogQ29uZmlnTWFwCm1ldGFkYXRhOgogIG5hbWU6IGhzCiAgYW5ub3RhdGlvbnM6CiAgICBoZWxtLnNoL2hvb2s6IHByZS1pbnN0YWxsCmRhdGE6IHthOiBifQo=","modtime":"TIME"},{"name":"templates/secret.yaml","data":"YXBpVmVyc2lvbjogdjEKa2luZDogU2VjcmV0Cm1ldGFkYXRhOiB7bmFtZTogc30Kc3RyaW5nRGF0YToge3A6IHF9Cg==","modtime":"TIME"}],"values":{"a":"1"},"schema":null,"schemamodtime":"TIME","files":null,"modtime":"TIME"},"config":{"b":true,"x":{"y":"1.50"}},"manifest":"---\n# Source: web/templates/secret.yaml\napiVersion: v1\nkind: Secret\nmetadata: {name: s}\nstringData: {p: q}\n\n---\n# Source: web/templates/cm.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: one\ndata: {a: '1'}\n\n","hooks":[{"name":"hs","kind":"ConfigMap","path":"web/templates/hook.yaml","manifest":"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: hs\n  annotations:\n    helm.sh/hook: pre-install\ndata: {a: b}\n","events":["pre-install"],"last_run":{"started_at":"TIME","completed_at":"TIME","phase":"Succeeded"},"delete_policies":["before-hook-creation"]}],"version":1,"namespace":"default","apply_method":"ssa"}
+> GET /api/v1/namespaces/default/secrets/s -> 404
+> GET /api/v1/namespaces/default/configmaps/one -> 404
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"config":{"b":true,"x":{"y":"1.50"}},"hooks":["hs"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 201
+> DELETE /api/v1/namespaces/default/configmaps/hs application/json {"propagationPolicy":"Background"} -> 404
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-install","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"config":{"b":true,"x":{"y":"1.50"}},"hooks":["hs Running"],"info":{"description":"Initial install underway","status":"pending-install"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PATCH /api/v1/namespaces/default/configmaps/hs?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"b"},"kind":"ConfigMap","metadata":{"annotations":{"helm.sh/hook":"pre-install"},"name":"hs","namespace":"default"}} -> 201
+> PATCH /api/v1/namespaces/default/secrets/s?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"Secret","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"s","namespace":"default"},"stringData":{"p":"q"}} -> 201
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 201
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"config":{"b":true,"x":{"y":"1.50"}},"hooks":["hs Succeeded"],"info":{"description":"Install complete","status":"deployed"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+
+$ helm upgrade rel web -o yaml --reset-values
+exit 0
+  apply_method: ssa
+  chart:
+    files: null
+    lock: null
+    metadata:
+      apiVersion: v2
+      appVersion: "9"
+      name: web
+      version: 1.2.3
+    modtime: "TIME"
+    schema: null
+    schemamodtime: "TIME"
+    templates:
+    - data: bm90ZQ==
+      modtime: "TIME"
+      name: templates/NOTES.txt
+    - data: YXBpVmVyc2lvbjogdjEKa2luZDogQ29uZmlnTWFwCm1ldGFkYXRhOgogIG5hbWU6IG9uZQpkYXRhOiB7YTogJ3t7IC5WYWx1ZXMuYSB9fSd9Cg==
+      modtime: "TIME"
+      name: templates/cm.yaml
+    - data: YXBpVmVyc2lvbjogdjEKa2luZDogQ29uZmlnTWFwCm1ldGFkYXRhOgogIG5hbWU6IGhzCiAgYW5ub3RhdGlvbnM6CiAgICBoZWxtLnNoL2hvb2s6IHByZS1pbnN0YWxsCmRhdGE6IHthOiBifQo=
+      modtime: "TIME"
+      name: templates/hook.yaml
+    - data: YXBpVmVyc2lvbjogdjEKa2luZDogU2VjcmV0Cm1ldGFkYXRhOiB7bmFtZTogc30Kc3RyaW5nRGF0YToge3A6IHF9Cg==
+      modtime: "TIME"
+      name: templates/secret.yaml
+    values:
+      a: "1"
+  hooks:
+  - events:
+    - pre-install
+    kind: ConfigMap
+    last_run:
+      phase: ""
+    manifest: |
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: hs
+        annotations:
+          helm.sh/hook: pre-install
+      data: {a: b}
+    name: hs
+    path: web/templates/hook.yaml
+  info:
+    description: Upgrade complete
+    first_deployed: "TIME"
+    last_deployed: "TIME"
+    notes: note
+    status: deployed
+  manifest: |+
+    ---
+    # Source: web/templates/secret.yaml
+    apiVersion: v1
+    kind: Secret
+    metadata: {name: s}
+    stringData: {p: q}
+  
+    ---
+    # Source: web/templates/cm.yaml
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: one
+    data: {a: '1'}
+  
+  name: rel
+  namespace: default
+  version: 2
+> GET /api/v1/namespaces/default/secrets/s -> 200
+> PATCH /api/v1/namespaces/default/secrets/s?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","kind":"Secret","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"s","namespace":"default"},"stringData":{"p":"q"}} -> 200
+> POST /api/v1/namespaces/default/secrets application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"pending-upgrade","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"hooks":["hs"],"info":{"description":"Preparing upgrade","status":"pending-upgrade"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 201
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+> PATCH /api/v1/namespaces/default/configmaps/one?fieldManager=helm&fieldValidation=Strict&force=false application/apply-patch+yaml {"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"labels":{"app.kubernetes.io/managed-by":"Helm"},"name":"one","namespace":"default"}} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v1 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"superseded","version":"1"},"name":"sh.helm.release.v1.rel.v1"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"config":{"b":true,"x":{"y":"1.50"}},"hooks":["hs Succeeded"],"info":{"description":"Install complete","status":"superseded"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"} -> 200
+> PUT /api/v1/namespaces/default/secrets/sh.helm.release.v1.rel.v2 application/json {"apiVersion":"v1","kind":"Secret","metadata":{"labels":{"name":"rel","owner":"helm","status":"deployed","version":"2"},"name":"sh.helm.release.v1.rel.v2"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"hooks":["hs"],"info":{"description":"Upgrade complete","status":"deployed"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"} -> 200
+
+$ helm status rel -o yaml
+exit 0
+  apply_method: ssa
+  hooks:
+  - events:
+    - pre-install
+    kind: ConfigMap
+    last_run:
+      phase: ""
+    manifest: |
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: hs
+        annotations:
+          helm.sh/hook: pre-install
+      data: {a: b}
+    name: hs
+    path: web/templates/hook.yaml
+  info:
+    description: Upgrade complete
+    first_deployed: "TIME"
+    last_deployed: "TIME"
+    notes: note
+    resources:
+      v1/ConfigMap:
+      - apiVersion: v1
+        data:
+          a: "1"
+        kind: ConfigMap
+        metadata:
+          annotations:
+            meta.helm.sh/release-name: rel
+            meta.helm.sh/release-namespace: default
+          creationTimestamp: "TIME"
+          generation: 1
+          labels:
+            app.kubernetes.io/managed-by: Helm
+          managedFields:
+          - apiVersion: v1
+            fieldsType: FieldsV1
+            fieldsV1:
+              f:data:
+                f:a: {}
+              f:metadata:
+                f:annotations:
+                  f:meta.helm.sh/release-name: {}
+                  f:meta.helm.sh/release-namespace: {}
+                f:labels:
+                  f:app.kubernetes.io/managed-by: {}
+            manager: helm
+            operation: Apply
+            time: "TIME"
+          name: one
+          namespace: default
+          resourceVersion: "114"
+          uid: uid-108
+      v1/Secret:
+      - apiVersion: v1
+        kind: Secret
+        metadata:
+          annotations:
+            meta.helm.sh/release-name: rel
+            meta.helm.sh/release-namespace: default
+          creationTimestamp: "TIME"
+          generation: 1
+          labels:
+            app.kubernetes.io/managed-by: Helm
+          managedFields:
+          - apiVersion: v1
+            fieldsType: FieldsV1
+            fieldsV1:
+              f:metadata:
+                f:annotations:
+                  f:meta.helm.sh/release-name: {}
+                  f:meta.helm.sh/release-namespace: {}
+                f:labels:
+                  f:app.kubernetes.io/managed-by: {}
+              f:stringData:
+                f:p: {}
+            manager: helm
+            operation: Apply
+            time: "TIME"
+          name: s
+          namespace: default
+          resourceVersion: "113"
+          uid: uid-106
+        stringData:
+          p: q
+    status: deployed
+  manifest: |+
+    ---
+    # Source: web/templates/secret.yaml
+    apiVersion: v1
+    kind: Secret
+    metadata: {name: s}
+    stringData: {p: q}
+  
+    ---
+    # Source: web/templates/cm.yaml
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: one
+    data: {a: '1'}
+  
+  name: rel
+  namespace: default
+  version: 2
+> GET /api/v1/namespaces/default/secrets/s -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+
+$ helm status rel -o json
+exit 0
+  {"name":"rel","info":{"first_deployed":"TIME","last_deployed":"TIME","description":"Upgrade complete","status":"deployed","notes":"note","resources":{"v1/ConfigMap":[{"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"creationTimestamp":"TIME","generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managedFields":[{"apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:data":{"f:a":{}},"f:metadata":{"f:annotations":{"f:meta.helm.sh/release-name":{},"f:meta.helm.sh/release-namespace":{}},"f:labels":{"f:app.kubernetes.io/managed-by":{}}}},"manager":"helm","operation":"Apply","time":"TIME"}],"name":"one","namespace":"default","resourceVersion":"114","uid":"uid-108"}}],"v1/Secret":[{"apiVersion":"v1","kind":"Secret","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"creationTimestamp":"TIME","generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managedFields":[{"apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:metadata":{"f:annotations":{"f:meta.helm.sh/release-name":{},"f:meta.helm.sh/release-namespace":{}},"f:labels":{"f:app.kubernetes.io/managed-by":{}}},"f:stringData":{"f:p":{}}},"manager":"helm","operation":"Apply","time":"TIME"}],"name":"s","namespace":"default","resourceVersion":"113","uid":"uid-106"},"stringData":{"p":"q"}}]}},"manifest":"---\n# Source: web/templates/secret.yaml\napiVersion: v1\nkind: Secret\nmetadata: {name: s}\nstringData: {p: q}\n\n---\n# Source: web/templates/cm.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: one\ndata: {a: '1'}\n\n","hooks":[{"name":"hs","kind":"ConfigMap","path":"web/templates/hook.yaml","manifest":"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: hs\n  annotations:\n    helm.sh/hook: pre-install\ndata: {a: b}\n","events":["pre-install"],"last_run":{"phase":""}}],"version":2,"namespace":"default","apply_method":"ssa"}
+> GET /api/v1/namespaces/default/secrets/s -> 200
+> GET /api/v1/namespaces/default/configmaps/one -> 200
+
+$ helm list -o json
+exit 0
+  [{"name":"rel","namespace":"default","revision":"2","updated":"TIME","status":"deployed","chart":"web-1.2.3","app_version":"9"}]
+
+$ helm list -o yaml
+exit 0
+  - app_version: "9"
+    chart: web-1.2.3
+    name: rel
+    namespace: default
+    revision: "2"
+    status: deployed
+    updated: TIME
+
+$ helm history rel -o json
+exit 0
+  [{"revision":1,"updated":"TIME","status":"superseded","chart":"web-1.2.3","app_version":"9","description":"Install complete"},{"revision":2,"updated":"TIME","status":"deployed","chart":"web-1.2.3","app_version":"9","description":"Upgrade complete"}]
+
+$ helm get values rel -o json
+exit 0
+  null
+
+$ helm get values rel -a
+exit 0
+  COMPUTED VALUES:
+  a: "1"
+
+$ helm get metadata rel
+exit 0
+  NAME: rel
+  CHART: web
+  VERSION: 1.2.3
+  APP_VERSION: 9
+  ANNOTATIONS: 
+  LABELS: modifiedAt=SECONDS,name=rel,owner=helm,status=deployed,version=2
+  DEPENDENCIES: 
+  NAMESPACE: default
+  REVISION: 2
+  STATUS: deployed
+  DEPLOYED_AT: TIME
+  APPLY_METHOD: server-side apply
+
+$ helm get metadata rel -o json
+exit 0
+  {"name":"rel","chart":"web","version":"1.2.3","appVersion":"9","labels":{"modifiedAt":"SECONDS","name":"rel","owner":"helm","status":"deployed","version":"2"},"namespace":"default","revision":2,"status":"deployed","deployedAt":"TIME","applyMethod":"ssa"}
+
+$ helm get metadata rel -o yaml
+exit 0
+  appVersion: "9"
+  applyMethod: ssa
+  chart: web
+  deployedAt: "TIME"
+  labels:
+    modifiedAt: "SECONDS"
+    name: rel
+    owner: helm
+    status: deployed
+    version: "2"
+  name: rel
+  namespace: default
+  revision: 2
+  status: deployed
+  version: 1.2.3
+
+$ helm get notes rel
+exit 0
+  NOTES:
+  note
+
+$ helm get values rel --revision 1
+exit 0
+  USER-SUPPLIED VALUES:
+  b: true
+  x:
+    "y": "1.50"
+
+$ helm get all rel --revision 7
+exit 1
+! Error: release: not found
+
+objects
+{"apiVersion":"v1","data":{"a":"1"},"kind":"ConfigMap","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managers":["helm Apply"],"name":"one","namespace":"default"}}
+{"apiVersion":"v1","data":{"a":"b"},"kind":"ConfigMap","metadata":{"annotations":{"helm.sh/hook":"pre-install"},"generation":1,"managers":["helm Apply"],"name":"hs","namespace":"default"}}
+{"apiVersion":"v1","kind":"Secret","metadata":{"annotations":{"meta.helm.sh/release-name":"rel","meta.helm.sh/release-namespace":"default"},"generation":1,"labels":{"app.kubernetes.io/managed-by":"Helm"},"managers":["helm Apply"],"name":"s","namespace":"default"},"stringData":{"p":"q"}}
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":2,"labels":{"name":"rel","owner":"helm","status":"deployed","version":"2"},"managers":["Helm Update"],"name":"sh.helm.release.v1.rel.v2","namespace":"default"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"hooks":["hs"],"info":{"description":"Upgrade complete","status":"deployed"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":2},"type":"helm.sh/release.v1"}
+{"apiVersion":"v1","kind":"Secret","metadata":{"generation":4,"labels":{"name":"rel","owner":"helm","status":"superseded","version":"1"},"managers":["Helm Update"],"name":"sh.helm.release.v1.rel.v1","namespace":"default"},"release":{"apply_method":"ssa","chart":{"files":null,"lock":null,"metadata":{"apiVersion":"v2","appVersion":"9","name":"web","version":"1.2.3"},"schema":null,"templates":["templates/NOTES.txt","templates/cm.yaml","templates/hook.yaml","templates/secret.yaml"],"values":{"a":"1"}},"config":{"b":true,"x":{"y":"1.50"}},"hooks":["hs Succeeded"],"info":{"description":"Install complete","status":"superseded"},"manifest":["# Source: web/templates/secret.yaml","# Source: web/templates/cm.yaml"],"name":"rel","namespace":"default","version":1},"type":"helm.sh/release.v1"}

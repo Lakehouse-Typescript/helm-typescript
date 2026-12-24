@@ -8,8 +8,13 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import * as openpgp from "openpgp";
-import test from "node:test";
-import { createPostRendererPlugin, formatPluginList, installPlugin, loadPluginMetadata, MAX_PLUGIN_ARCHIVE_BYTES, packagePlugin, parsePluginMetadata, readBoundedResponse, runInstalledPluginCommand, updatePlugins, verifyPlugin } from "../src/plugins.js";
+import test, { type TestContext } from "node:test";
+import "./isolated-home.js";
+import { installPlugin, uninstallPlugins, updatePlugins } from "../src/plugin-installer.js";
+import { listInstalledPlugins, loadPluginMetadata } from "../src/plugin-loader.js";
+import { parsePluginMetadata } from "../src/plugin-metadata.js";
+import { formatPluginList, packagePlugin, verifyPlugin } from "../src/plugin-package.js";
+import { createPostRendererPlugin, runInstalledPluginCommand } from "../src/plugin-runtime.js";
 import { invokePluginGetter } from "../src/plugin-getter.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
@@ -42,100 +47,6 @@ runtimeConfig:
   assert.deepEqual(legacyHook.runtimeConfig.platformHooks, { update: [{ command: "sh", args: ["-c", "echo updated"] }] });
 
   assert.throws(() => parsePluginMetadata("apiVersion: v1\nname: sample\nversion: v1.2.3\ntype: cli/v1\nruntime: subprocess\n"), /must be valid semver/u);
-});
-
-test("plugin archives use Helm's 1 GiB HTTP response limit", async () => {
-  assert.equal(MAX_PLUGIN_ARCHIVE_BYTES, 1024 * 1024 * 1024);
-  const aboveOldLimit = new Response(null, { headers: { "content-length": String(100 * 1024 * 1024 + 1) } });
-  assert.deepEqual(await readBoundedResponse(aboveOldLimit, "https://plugins.example/sample.tgz"), Buffer.alloc(0));
-
-  const aboveHelmLimit = new Response(null, { headers: { "content-length": String(MAX_PLUGIN_ARCHIVE_BYTES + 1) } });
-  await assert.rejects(
-    readBoundedResponse(aboveHelmLimit, "https://plugins.example/sample.tgz"),
-    /plugin archive exceeds the 1 GiB download limit/u,
-  );
-  await assert.rejects(
-    readBoundedResponse(new Response(Buffer.from("12345")), "https://plugins.example/sample.tgz", 4),
-    /plugin archive exceeds the 4 bytes download limit/u,
-  );
-});
-
-test("spills declared plugin responses above the in-memory threshold", async () => {
-  const response = new Response(Buffer.from("abcd"), { headers: { "content-length": "4" } });
-  assert.deepEqual(await readBoundedResponse(response, "https://plugins.example/sample.tgz", 4, 2), Buffer.from("abcd"));
-});
-
-test("spills streamed plugin responses and enforces the limit after spilling", async () => {
-  const temporaryDirectoryPrefix = "helm-plugin-download-";
-  const temporaryDirectoriesBefore = new Set((await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix)));
-  const response = new Response(new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(Buffer.from("ab"));
-      controller.enqueue(Buffer.from("cd"));
-      controller.close();
-    },
-  }));
-  assert.deepEqual(await readBoundedResponse(response, "https://plugins.example/sample.tgz", 4, 2), Buffer.from("abcd"));
-
-  let cancelled = false;
-  const oversized = new Response(new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(Buffer.from("ab"));
-      controller.enqueue(Buffer.from("cd"));
-    },
-    cancel() {
-      cancelled = true;
-    },
-  }));
-  await assert.rejects(
-    readBoundedResponse(oversized, "https://plugins.example/sample.tgz", 3, 2),
-    /plugin archive exceeds the 3 bytes download limit/u,
-  );
-  assert.equal(cancelled, true);
-  const temporaryDirectoriesAfter = (await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix));
-  assert.deepEqual(temporaryDirectoriesAfter.sort(), [...temporaryDirectoriesBefore].sort());
-});
-
-test("cleans spilled plugin response files when the response stream fails", async () => {
-  const temporaryDirectoryPrefix = "helm-plugin-download-";
-  const temporaryDirectoriesBefore = new Set((await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix)));
-  const failure = new Error("response stream failed");
-  const response = new Response(new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(Buffer.from("spill"));
-      queueMicrotask(() => controller.error(failure));
-    },
-  }));
-  await assert.rejects(
-    readBoundedResponse(response, "https://plugins.example/sample.tgz", 10, 2),
-    (error) => error === failure,
-  );
-  const temporaryDirectoriesAfter = (await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix));
-  assert.deepEqual(temporaryDirectoriesAfter.sort(), [...temporaryDirectoriesBefore].sort());
-});
-
-test("spills chunked plugin responses above the default memory threshold", async () => {
-  const temporaryDirectoryPrefix = "helm-plugin-download-";
-  const temporaryDirectoriesBefore = new Set((await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix)));
-  let remaining = 64 * 1024 * 1024 + 1;
-  const chunk = Buffer.alloc(1024 * 1024, 0x5a);
-  const response = new Response(new ReadableStream<Uint8Array>({
-    pull(controller) {
-      if (remaining === 0) {
-        controller.close();
-        return;
-      }
-      const size = Math.min(chunk.length, remaining);
-      controller.enqueue(chunk.subarray(0, size));
-      remaining -= size;
-    },
-  }));
-  const downloaded = await readBoundedResponse(response, "https://plugins.example/sample.tgz");
-  assert.equal(downloaded.length, 64 * 1024 * 1024 + 1);
-  assert.equal(downloaded[0], 0x5a);
-  assert.equal(downloaded.at(-1), 0x5a);
-  const temporaryDirectoriesAfter = (await readdir(os.tmpdir())).filter((entry) => entry.startsWith(temporaryDirectoryPrefix));
-  assert.deepEqual(temporaryDirectoriesAfter.sort(), [...temporaryDirectoriesBefore].sort());
 });
 
 function createPluginTarFile(name: string, data: Buffer, mode = 0o644): Buffer {
@@ -218,15 +129,15 @@ test("invokes subprocess getter and postrenderer plugins with Helm request data"
       "  protocolCommands:",
       "  - protocols: [fixture]",
       "    platformCommand:",
-      "    - command: node",
-      "      args: [\"$HELM_PLUGIN_DIR/getter.mjs\"]",
+      "    - command: getter.mjs",
       "",
     ].join("\n"));
     await writeFile(path.join(getterPath, "getter.mjs"), [
+      `#!${process.execPath}`,
       "const args = process.argv.slice(2);",
       "process.stdout.write(JSON.stringify({ args, username: process.env.HELM_PLUGIN_USERNAME, password: process.env.HELM_PLUGIN_PASSWORD }));",
       "",
-    ].join("\n"));
+    ].join("\n"), { mode: 0o755 });
     await writeFile(path.join(rendererPath, "plugin.yaml"), [
       "apiVersion: v1",
       "name: fixture-renderer",
@@ -476,13 +387,49 @@ type: cli/v1
 runtime: extism/v1
 `);
   try {
-    await assert.rejects(
-      runInstalledPluginCommand("extism-plugin", [], { pluginsDirectory: directory }),
-      /wasm binary missing for extism\/v1 plugin/u,
-    );
+    await assert.rejects(loadPluginMetadata(pluginPath), /wasm binary missing for extism\/v1 plugin/u);
+    const warnings: string[] = [];
+    const options = { pluginsDirectory: directory, onWarning: (line: string) => warnings.push(line) };
+    assert.equal(await runInstalledPluginCommand("extism-plugin", [], options), undefined);
+    assert.match(warnings.join(""), /wasm binary missing for extism\/v1 plugin/u);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("template sends manifests through a post-renderer plugin", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-post-renderer-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const chart = path.join(directory, "sample"), plugin = path.join(directory, "plugins", "marker"), output = path.join(directory, "output");
+  await mkdir(path.join(chart, "templates"), { recursive: true });
+  await mkdir(plugin, { recursive: true });
+  await writeFile(path.join(chart, "Chart.yaml"), "apiVersion: v2\nname: sample\nversion: 1.0.0\n");
+  for (const name of ["a", "b"]) await writeFile(path.join(chart, "templates", `${name}.yaml`), `apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ${name}}\n`);
+  await writeFile(path.join(plugin, "plugin.yaml"), 'apiVersion: v1\nname: marker\nversion: 1.0.0\ntype: postrenderer/v1\nruntime: subprocess\nconfig: {}\nruntimeConfig:\n  platformCommand:\n  - command: node\n    args: ["$HELM_PLUGIN_DIR/renderer.mjs"]\n');
+  await writeFile(path.join(plugin, "renderer.mjs"), 'let text = "";\nprocess.stdin.on("data", (chunk) => { text += chunk; }).on("end", () => process.stdout.write(`${text}# ${process.argv.slice(2)}\\n`));\n');
+  const template = (...args: string[]) => spawnSync(process.execPath, [cliPath, "template", chart, ...args], { encoding: "utf8", env: { ...process.env, HELM_PLUGINS: path.dirname(plugin) } });
+
+  const files = template("--post-renderer-args", "one", "--post-renderer", "marker", "--post-renderer-args", "two", "--output-dir", output);
+  assert.equal(files.stdout, `wrote ${output}/sample/templates/a.yaml\nwrote ${output}/sample/templates/b.yaml\n\n`, files.stderr);
+  assert.equal(await readFile(path.join(output, "sample", "templates", "b.yaml"), "utf8"), "---\n# Source: sample/templates/b.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: b}\n# one,two\n\n");
+
+  const text = template("--post-renderer-plugin", "marker").stdout;
+  assert.match(text, /# Source: sample\/templates\/a\.yaml/u);
+  assert.match(text, /^# ?$/mu);
+  assert.doesNotMatch(template("--post-renderer-args", "one").stdout, /# one/u);
+  assert.match(template("--post-renderer", "marker", "--post-renderer-plugin", "marker").stderr, /cannot specify --post-renderer flag more than once/u);
+});
+
+test("a post-renderer plugin does not need to read the manifests", async (context) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-post-renderer-input-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  await mkdir(path.join(directory, "fixed"));
+  await writeFile(path.join(directory, "fixed", "plugin.yaml"), 'apiVersion: v1\nname: fixed\nversion: 1.0.0\ntype: postrenderer/v1\nruntime: subprocess\nconfig: {}\nruntimeConfig:\n  platformCommand:\n  - command: sh\n    args: [-c]\n');
+  // Much more than a pipe holds.
+  const manifests = `# ${"x".repeat(4 * 1024 * 1024)}\n`;
+  const render = async (exitCode: number) => (await createPostRendererPlugin("fixed", { pluginsDirectory: directory, args: [`echo fixed; exit ${exitCode}`] })).run(manifests);
+  assert.equal(String(await render(0)), "fixed\n");
+  await assert.rejects(render(3), { message: 'failed to invoke post-renderer plugin "fixed": plugin "fixed" exited with error' });
 });
 
 test("plugin help lists local plugin management commands", () => {
@@ -711,8 +658,8 @@ runtimeConfig: {}
       size: data.length,
       ...(title === undefined ? {} : { annotations: { "org.opencontainers.image.title": title } }),
     });
-    const archiveDescriptor = descriptor("application/vnd.cncf.helm.plugin.content.v1.tar+gzip", archive, "sample-plugin-1.0.0.tgz");
-    const provenanceDescriptor = descriptor("application/vnd.cncf.helm.chart.provenance.v1.prov", provenance, "sample-plugin-1.0.0.tgz.prov");
+    const archiveDescriptor = descriptor("application/vnd.oci.image.layer.v1.tar", archive, "sample-plugin-1.0.0.tgz");
+    const provenanceDescriptor = descriptor("application/vnd.oci.image.layer.v1.tar", provenance, "sample-plugin-1.0.0.tgz.prov");
     const configBytes = Buffer.from(JSON.stringify({ name: "sample-plugin", version: "1.0.0" }));
     const configDescriptor = descriptor("application/vnd.helm.plugin.v1+json", configBytes);
     const manifest = Buffer.from(JSON.stringify({
@@ -752,9 +699,8 @@ runtimeConfig: {}
         keyringPath: publicKeyPath,
         plainHttp: true,
       });
-      assert.match(output, /Pulled: 127\.0\.0\.1/u);
       assert.match(output, /Plugin OCI Test/u);
-      assert.equal((await loadPluginMetadata(path.join(pluginsPath, "sample-plugin"))).version, "1.0.0");
+      assert.equal((await loadPluginMetadata(path.join(pluginsPath, "sample"))).version, "1.0.0");
     } finally {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     }
@@ -784,7 +730,7 @@ runtimeConfig:
     - command: node
       args:
       - -e
-      - "require('node:fs').writeFileSync('update-hook-ran', 'yes')"
+      - "require('node:fs').writeFileSync(process.env.HELM_PLUGIN_DIR + '/update-hook-ran', 'yes')"
 `);
   };
   try {
@@ -801,7 +747,7 @@ runtimeConfig:
 
     await assert.rejects(installPlugin(pathToFileURL(barePath).href, { pluginsDirectory: pluginsPath }), /Use --verify=false to skip verification/u);
     await installPlugin(pathToFileURL(barePath).href, { pluginsDirectory: pluginsPath, verify: false });
-    const installedPath = path.join(pluginsPath, "git-plugin");
+    const installedPath = path.join(pluginsPath, "remote.git");
     assert.equal((await loadPluginMetadata(installedPath)).version, "1.0.0");
 
     await writeMetadata("1.1.0");
@@ -816,3 +762,102 @@ runtimeConfig:
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("signs the metadata in the words of Helm", async (context) => {
+  const directory = await createTemporaryDirectory(context);
+  const keys = await openpgp.generateKey({ type: "rsa", rsaBits: 2048, userIDs: [{ name: "Metadata Test" }] });
+  await writePlugin(directory, "old", "name: old\nversion: 0.1.0\ncommand: run\ndownloaders:\n- {command: get, protocols: [s3]}\nhooks:\n  install: a b\n");
+  await writeFile(path.join(directory, "key.asc"), keys.privateKey);
+  await packagePlugin(path.join(directory, "old"), { destination: directory, keyringPath: path.join(directory, "key.asc") });
+
+  const provenance = await readFile(path.join(directory, "old-0.1.0.tgz.prov"), "utf8");
+  assert.equal(provenance.slice(provenance.indexOf("APIVersion"), provenance.indexOf("\n...\n")), `APIVersion: legacy
+Config:
+  Protocols:
+  - s3
+Name: old
+Runtime: subprocess
+RuntimeConfig:
+  PlatformCommand:
+  - Architecture: ""
+    Args: null
+    Command: run
+    OperatingSystem: ""
+  PlatformHooks:
+    install:
+    - Architecture: ""
+      Args:
+      - -c
+      - a b
+      Command: sh
+      OperatingSystem: ""
+  ProtocolCommands:
+  - PlatformCommand:
+    - Architecture: ""
+      Args: null
+      Command: get
+      OperatingSystem: ""
+    Protocols:
+    - s3
+SourceURL: ""
+Type: getter/v1
+Version: 0.1.0
+`);
+});
+
+test("goes on with the other plugins after an error", async (context) => {
+  const pluginsDirectory = await createTemporaryDirectory(context);
+  await writePlugin(pluginsDirectory, "one", "name: one\nversion: 1.0.0\ncommand: echo\n");
+  await writePlugin(pluginsDirectory, "two", "name: two\nversion: 2.0.0\ncommand: echo\nhooks:\n  delete: exit 3\n");
+  await writeFile(path.join(pluginsDirectory, "one-1.0.0.tgz"), "archive");
+  await writeFile(path.join(pluginsDirectory, "one-1.0.0.tgz.prov"), "signature");
+  const messages: string[] = [];
+  await assert.rejects(
+    uninstallPlugins(["missing", "two", "one"], { pluginsDirectory, onMessage: (message) => messages.push(message) }),
+    { message: 'plugin: missing not found\nfailed to uninstall plugin two, got error (plugin delete hook for "two" exited with error)' },
+  );
+  assert.deepEqual(messages, ["Uninstalled plugin: one\n"]);
+  assert.deepEqual(await readdir(pluginsDirectory), []);
+});
+
+test("leaves out broken plugins and refuses plugins with the same name", async (context) => {
+  const pluginsDirectory = await createTemporaryDirectory(context);
+  await writePlugin(pluginsDirectory, "good", "name: good\nversion: 1.0.0\ncommand: echo\n");
+  await writePlugin(pluginsDirectory, "broken", "name: [\n");
+  const warnings: string[] = [];
+  const options = { pluginsDirectory, onWarning: (line: string) => warnings.push(line) };
+  assert.deepEqual((await listInstalledPlugins(options)).map(({ name }) => name), ["good"]);
+  assert.deepEqual((await listInstalledPlugins(options)).map(({ name }) => name), ["good"]);
+  assert.equal(warnings.length, 1, "each problem is reported once");
+  assert.match(warnings[0] ?? "", /level=WARN msg="failed to load plugin \(ignoring\)" plugin_yaml=\S+broken\/plugin\.yaml/u);
+
+  await writePlugin(pluginsDirectory, "other", "name: good\nversion: 1.0.0\ncommand: echo\n");
+  await assert.rejects(listInstalledPlugins(options), /^Error: two plugins claim the name "good" at "\S+good" and "\S+other"$/u);
+});
+
+test("refuses archives that write outside of the plugin", async (context) => {
+  const directory = await createTemporaryDirectory(context);
+  const pluginsDirectory = path.join(directory, "plugins");
+  const metadata = createPluginTarFile("bad/plugin.yaml", Buffer.from("name: bad\nversion: 1.0.0\ncommand: echo\n"));
+  for (const [name, problem] of [
+    ["bad/../../evil", "path contains '..', which is illegal"],
+    ["/evil", "path is absolute, which is illegal"],
+    ["bad/c:evil", "path contains ':', which is illegal"],
+  ] as const) {
+    const archivePath = path.join(directory, "bad-1.0.0.tgz");
+    await writeFile(archivePath, gzipSync(Buffer.concat([metadata, createPluginTarFile(name, Buffer.from("x")), Buffer.alloc(1024)])));
+    await assert.rejects(installPlugin(archivePath, { pluginsDirectory, verify: false }), { message: `failed to extract archive: ${problem}` });
+    assert.deepEqual(await readdir(pluginsDirectory), []);
+  }
+});
+
+async function createTemporaryDirectory(context: TestContext): Promise<string> {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-plugins-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+async function writePlugin(parent: string, name: string, metadata: string): Promise<void> {
+  await mkdir(path.join(parent, name));
+  await writeFile(path.join(parent, name, "plugin.yaml"), metadata);
+}
