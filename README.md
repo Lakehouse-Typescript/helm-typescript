@@ -37,6 +37,18 @@ charges its entries and their decompressed bytes against the same remaining
 budget. A child containing ten regular files therefore needs at least eleven
 slots including its archive. Allow room for the parent files too.
 
+## Render an offline chart
+
+With a chart directory at `./chart`, the rendering entry point reads local files
+and returns a map of template paths to rendered text.
+
+```js
+import { loadChart, renderChart } from 'helm-typescript/render';
+
+const chart = await loadChart('./chart');
+for (const [path, text] of await renderChart(chart)) console.log(path, text);
+```
+
 ## Development
 
 ```sh
