@@ -24,7 +24,9 @@ test("has a recording for each area", () => {
 
 for (const file of files) {
   const area = file.replace(/\.json$/u, "");
-  test(`answers like Helm: ${area}`, async () => {
+  test(`answers like Helm: ${area}`, async (t) => {
+    // htmlDate and htmlDateInZone use the current date for non-time arguments.
+    if (area === "template-functions") t.mock.method(Date, "now", () => Date.UTC(2026, 11, 23, 12));
     const { shared, cases } = JSON.parse(await readFile(new URL(file, directory), "utf8")) as GoRecording;
     const problems: string[] = [];
     for (const { name, input, ...expected } of cases) {
