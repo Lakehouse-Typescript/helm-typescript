@@ -457,7 +457,7 @@ function formatHelmTimestamp(value: Date): string {
   const offsetMinutes = -value.getTimezoneOffset();
   const sign = offsetMinutes < 0 ? "-" : "+";
   const absoluteOffset = Math.abs(offsetMinutes);
-  const offset = `${sign}${String(Math.floor(absoluteOffset / 60)).padStart(2, "0")}:${String(absoluteOffset % 60).padStart(2, "0")}`;
+  const offset = offsetMinutes === 0 ? "Z" : `${sign}${String(Math.floor(absoluteOffset / 60)).padStart(2, "0")}:${String(absoluteOffset % 60).padStart(2, "0")}`;
   const pad = (part: number): string => String(part).padStart(2, "0");
   return `${String(value.getFullYear()).padStart(4, "0")}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}T${pad(value.getHours())}:${pad(value.getMinutes())}:${pad(value.getSeconds())}${offset}`;
 }

@@ -1705,13 +1705,15 @@ test("template derives the release name from a Sprig name template", async () =>
     assert.equal(missingRenderer.status, 1);
     assert.equal(missingRenderer.stderr, 'Error: invalid argument "absent" for "--post-renderer" flag: plugin: {Name:absent Type:postrenderer/v1} not found\n');
 
-    const dns = spawnSync(process.execPath, [cliPath, "template", directory, "--name-template", 'dns-{{ getHostByName "localhost" }}', "--enable-dns"], { encoding: "utf8" });
+    // A localhost lookup may return ::1. Colons are invalid in release names.
+    const dnsTemplate = 'dns-{{ getHostByName "localhost" | replace ":" "x" }}';
+    const dns = spawnSync(process.execPath, [cliPath, "template", directory, "--name-template", dnsTemplate, "--enable-dns"], { encoding: "utf8" });
     assert.equal(dns.status, 0);
-    assert.match(dns.stdout, /name: "dns-(?:127\.0\.0\.1|::1)"/u);
+    assert.match(dns.stdout, /name: "dns-(?:127\.0\.0\.1|xx1)"/u);
 
-    const defaultDns = spawnSync(process.execPath, [cliPath, "template", directory, "--name-template", 'dns-{{ getHostByName "localhost" }}'], { encoding: "utf8" });
+    const defaultDns = spawnSync(process.execPath, [cliPath, "template", directory, "--name-template", dnsTemplate], { encoding: "utf8" });
     assert.equal(defaultDns.status, 0);
-    assert.match(defaultDns.stdout, /name: "dns-(?:127\.0\.0\.1|::1)"/u);
+    assert.match(defaultDns.stdout, /name: "dns-(?:127\.0\.0\.1|xx1)"/u);
 
     const failedDns = spawnSync(process.execPath, [cliPath, "template", directory, "--name-template", 'dns-{{ getHostByName "helm-typescript-no-such-host.invalid" }}'], { encoding: "utf8" });
     assert.equal(failedDns.status, 1);
