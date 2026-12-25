@@ -4,7 +4,7 @@ Node.js 22.19.0+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
 
 Helm TypeScript brings Helm v4.3.3 chart workflows to a TypeScript SDK and command-line tool.
 
-[Quick start](#quick-start) · [Guides](#guides) · [Development](#development) · [License](#license)
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
 
 ## Quick start
 
