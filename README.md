@@ -1,5 +1,7 @@
 # Helm TypeScript
 
+Node.js 22.19.0+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+
 Helm TypeScript brings Helm v4.3.3 chart workflows to a TypeScript SDK and command-line tool.
 
 [Quick start](#quick-start) · [Guides](#guides) · [Development](#development) · [License](#license)
@@ -43,3 +45,6 @@ record them again.
 
 Apache License 2.0. See [LICENSE](LICENSE). [LICENSES](LICENSES/README.md) lists the Go projects
 whose code was ported.
+
+[lh-pkg]: https://www.npmjs.com/package/helm-typescript
+[lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs
