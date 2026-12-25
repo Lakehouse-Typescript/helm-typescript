@@ -28,6 +28,15 @@ rendered Kubernetes manifests.
 - [TypeScript SDK](docs/sdk.md)
 - [Differences from Helm](docs/differences.md)
 
+## Budget dependency archives
+
+`loadChart(path, { maxFiles: 500, maxBytes: 16 * 1024 * 1024 })` shares
+one budget across the chart and its dependencies. For a chart directory,
+`charts/child.tgz` uses one file slot and its size on disk. Expanding it
+charges its entries and their decompressed bytes against the same remaining
+budget. A child containing ten regular files therefore needs at least eleven
+slots including its archive. Allow room for the parent files too.
+
 ## Development
 
 ```sh
