@@ -1,6 +1,6 @@
 {
   "name": "helm-typescript",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Create, lint, and render Helm charts with a TypeScript SDK and CLI.",
   "keywords": [
     "helm",
