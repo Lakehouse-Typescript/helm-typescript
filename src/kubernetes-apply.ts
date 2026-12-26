@@ -4,7 +4,7 @@ import type { HelmLog, HelmLogAttribute } from "./helm-log.js";
 import { findApiError, isConflict, isNotFound } from "./kubernetes-http.js";
 import {
   fieldManager, formatKind, getMetadata, getTextFields, isSameResource, retry,
-  type KubernetesObject, type KubernetesObjects, type KubernetesResource,
+  type KubernetesObject, type KubernetesObjects, type KubernetesResource, type WriteResult,
 } from "./kubernetes-resources.js";
 import { isRecord } from "./record.js";
 
@@ -24,6 +24,8 @@ export interface UpdateSettings extends CreateSettings {
   readonly upgradesFieldManager?: boolean;
   /** Also compares custom resources with their state in the cluster, not only with the last manifest. */
   readonly usesLiveCustomResource?: boolean;
+  /** During automatic rollback, only these objects may be removed, with their original UIDs. */
+  readonly rollbackResources?: readonly KubernetesResource[];
 }
 
 export interface UpdateResult {
@@ -87,6 +89,11 @@ async function updateEach(
   const problems: Error[] = [];
   const create = getCreateAction(objects, settings, log);
   const update = getUpdateAction(objects, settings, log);
+  const record = (target: KubernetesResource, change: WriteResult): void => {
+    // Waiting can refresh the target. Cleanup needs the object returned by the write.
+    if (change === "created") result.created.push({ ...target });
+    else result.updated.push(target);
+  };
   log.debug("checking resources for changes", ["resources", targets.length]);
   for (const target of targets) {
     let live: KubernetesObject;
@@ -94,13 +101,13 @@ async function updateEach(
       live = await objects.get(target);
     } catch (error) {
       if (!isNotFound(error)) throw wrap("could not get information about the resource", error);
-      result.created.push(target);
       try {
-        await create(target);
+        const change = await create(target);
+        record(target, change);
+        if (change === "created") log.debug("created a new resource", ...describe(target));
       } catch (failure) {
         throw wrap("failed to create resource", failure);
       }
-      log.debug("created a new resource", ...describe(target));
       continue;
     }
     let original = originals.find((candidate) => isSameResource(candidate, target));
@@ -109,38 +116,38 @@ async function updateEach(
       original = { ...target, object: live };
     }
     try {
-      await update(original, target);
+      record(target, await update(original, target));
     } catch (error) {
       objects.signal?.throwIfAborted();
       problems.push(toError(error));
     }
-    result.updated.push(target);
   }
   if (problems.length > 0) throw joinErrors(problems, " && ");
 
-  for (const resource of originals) {
+  for (const resource of settings.rollbackResources ?? originals) {
     if (targets.some((target) => isSameResource(target, resource))) continue;
-    if (await removeOldResource(objects, resource, problems, log)) result.deleted.push(resource);
+    if (await removeOldResource(objects, resource, problems, log, settings.rollbackResources !== undefined)) result.deleted.push(resource);
   }
   if (problems.length > 0) throw joinErrors(problems, " && ");
 }
 
-async function removeOldResource(objects: KubernetesObjects, resource: KubernetesResource, problems: Error[], log: HelmLog): Promise<boolean> {
+async function removeOldResource(objects: KubernetesObjects, resource: KubernetesResource, problems: Error[], log: HelmLog, requireUid: boolean): Promise<boolean> {
   const place = describe(resource);
   log.debug("deleting resource", ...place);
+  const live = { ...resource };
   try {
-    await objects.refresh(resource);
+    await objects.refresh(live);
   } catch (error) {
     objects.signal?.throwIfAborted();
     log.debug("unable to get object", ...place, ["error", errorMessage(error)]);
     return false;
   }
-  if (getTextFields(resource.object, "annotations")[resourcePolicy] === "keep") {
+  if (getTextFields(live.object, "annotations")[resourcePolicy] === "keep") {
     log.debug("skipping delete due to annotation", ...place, ["annotation", resourcePolicy], ["value", "keep"]);
     return false;
   }
   try {
-    await objects.delete(resource, "Background");
+    await objects.delete(resource, "Background", { requireUid });
     return true;
   } catch (error) {
     objects.signal?.throwIfAborted();
@@ -159,13 +166,14 @@ export async function deleteResources(
   resources: readonly KubernetesResource[],
   propagationPolicy: "Background" | "Foreground" | "Orphan",
   log: HelmLog,
+  options: { readonly requireUid?: boolean } = {},
 ): Promise<readonly Error[]> {
   if (resources.length === 0) return [new Error("object not found, skipping delete: no objects visited")];
   const problems: Error[] = [];
   await runInBatches(resources, async (resource) => {
     log.debug("starting delete resource", ...describe(resource));
     try {
-      await objects.delete(resource, propagationPolicy);
+      await objects.delete(resource, propagationPolicy, options);
     } catch (error) {
       objects.signal?.throwIfAborted();
       if (isNotFound(error)) log.debug("ignoring delete failure", ...describe(resource), ["error", errorMessage(error)]);
@@ -175,8 +183,8 @@ export async function deleteResources(
   return problems;
 }
 
-type CreateAction = (target: KubernetesResource) => Promise<void>;
-type UpdateAction = (original: KubernetesResource, target: KubernetesResource) => Promise<void>;
+type CreateAction = (target: KubernetesResource) => Promise<WriteResult>;
+type UpdateAction = (original: KubernetesResource, target: KubernetesResource) => Promise<WriteResult>;
 
 function getCreateAction(objects: KubernetesObjects, settings: CreateSettings, log: HelmLog): CreateAction {
   if (!settings.isServerSide) {
@@ -191,8 +199,9 @@ function getCreateAction(objects: KubernetesObjects, settings: CreateSettings, l
   }
   log.debug("using server-side apply for resource creation", ...describeSettings(settings));
   return async (target) => {
-    await retry(isQuotaConflict, () => applyOnServer(objects, target, settings));
-    log.debug("Created resource via patch", ...describeWithKind(target));
+    const change = await retry(isQuotaConflict, () => applyOnServer(objects, target, settings));
+    log.debug(change === "created" ? "Created resource via patch" : "Patched resource", ...describeWithKind(target));
+    return change;
   };
 }
 
@@ -202,12 +211,13 @@ function getUpdateAction(objects: KubernetesObjects, settings: UpdateSettings, l
     log.debug("using resource replace update strategy", ["fieldValidationDirective", strictFields.fieldValidation]);
     return async (original, target) => {
       try {
-        await objects.replace(target, strictFields);
+        const change = await objects.replace(target, strictFields);
+        log.debug("replace succeeded", ["name", original.name], ["initialKind", String(original.object.kind)], ["kind", target.mapping.kind]);
+        return change;
       } catch (error) {
         log.debug("error replacing the resource", ...describeWithKind(target), ["error", errorMessage(error)]);
         throw wrap("failed to replace object", error);
       }
-      log.debug("replace succeeded", ["name", original.name], ["initialKind", String(original.object.kind)], ["kind", target.mapping.kind]);
     };
   }
   if (isServerSide) {
@@ -218,22 +228,23 @@ function getUpdateAction(objects: KubernetesObjects, settings: UpdateSettings, l
         log.debug("Upgraded object client-side field management with server-side apply field management", ...place);
       }
       try {
-        await applyOnServer(objects, target, settings);
+        const change = await applyOnServer(objects, target, settings);
+        log.debug("Patched resource", ...place);
+        return change;
       } catch (error) {
         log.debug("Error patching resource", ...place, ["error", errorMessage(error)]);
         throw error;
       }
-      log.debug("Patched resource", ...place);
     };
   }
   log.debug("using client-side apply for resource update", ["threeWayMergeForUnstructured", usesLiveCustomResource]);
   return (original, target) => patchFromClient(objects, original, target, usesLiveCustomResource, log);
 }
 
-async function applyOnServer(objects: KubernetesObjects, target: KubernetesResource, { forcesConflicts = false }: CreateSettings): Promise<void> {
+async function applyOnServer(objects: KubernetesObjects, target: KubernetesResource, { forcesConflicts = false }: CreateSettings): Promise<WriteResult> {
   const place = `${target.namespace}/${target.name} ${formatKind(target)}`;
   try {
-    await objects.patch(target, target.object, { contentType: "application/apply-patch+yaml", query: { force: forcesConflicts, ...strictFields } });
+    return await objects.patch(target, target.object, { contentType: "application/apply-patch+yaml", query: { force: forcesConflicts, ...strictFields } });
   } catch (error) {
     if (findApiError(error)?.code === 415) throw wrap("server-side apply not available on the server", error);
     if (isConflict(error)) throw wrap(`conflict occurred while applying object ${place}`, error);
@@ -241,7 +252,7 @@ async function applyOnServer(objects: KubernetesObjects, target: KubernetesResou
   }
 }
 
-async function patchFromClient(objects: KubernetesObjects, original: KubernetesResource, target: KubernetesResource, usesLiveCustomResource: boolean, log: HelmLog): Promise<void> {
+async function patchFromClient(objects: KubernetesObjects, original: KubernetesResource, target: KubernetesResource, usesLiveCustomResource: boolean, log: HelmLog): Promise<WriteResult> {
   const { namespace, name, mapping: { kind } } = target;
   const { createKubernetesPatch } = await import("./kubernetes-merge.js");
   let live: KubernetesObject;
@@ -263,11 +274,11 @@ async function patchFromClient(objects: KubernetesObjects, original: KubernetesR
     } catch (error) {
       throw wrap("failed to refresh resource information", error);
     }
-    return;
+    return "updated";
   }
   log.debug("patching resource", ["kind", kind], ["name", name], ["namespace", namespace]);
   try {
-    await objects.patch(target, patch.document, { contentType: patch.contentType });
+    return await objects.patch(target, patch.document, { contentType: patch.contentType });
   } catch (error) {
     throw wrap(`cannot patch ${quoteGoString(name)} with kind ${kind}`, error);
   }
@@ -336,7 +347,7 @@ function uniteFields(left: KubernetesObject, right: KubernetesObject): Kubernete
 // Helpers
 
 /** Runs an action for all resources: those of one kind at the same time, one kind after the other. */
-async function runInBatches(resources: readonly KubernetesResource[], action: (resource: KubernetesResource) => Promise<void>): Promise<void> {
+async function runInBatches(resources: readonly KubernetesResource[], action: (resource: KubernetesResource) => Promise<unknown>): Promise<void> {
   if (resources.length === 0) throw new Error("no objects visited");
   const problems: Error[] = [];
   for (let start = 0; start < resources.length;) {

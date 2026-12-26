@@ -33,7 +33,7 @@ export async function findExistingResources(
   objects: KubernetesObjects,
   resources: readonly KubernetesResource[],
   owner: ReleaseOwner,
-  { takesOwnership = false }: { readonly takesOwnership?: boolean } = {},
+  { takesOwnership = false, onOwned }: { readonly takesOwnership?: boolean; readonly onOwned?: (resource: KubernetesResource) => void } = {},
 ): Promise<KubernetesResource[]> {
   const existing: KubernetesResource[] = [];
   for (const resource of resources) {
@@ -50,8 +50,9 @@ export async function findExistingResources(
       if (isNotFound(error)) continue;
       throw new Error(`could not get information about the resource ${formatResource(resource)}: ${errorMessage(error)}`, { cause: error });
     }
-    const problem = takesOwnership ? undefined : findOwnershipProblem(live, owner);
-    if (problem !== undefined) throw new Error(`${formatResource(resource)} exists and cannot be imported into the current release: ${problem}`);
+    const problem = findOwnershipProblem(live, owner);
+    if (problem === undefined) onOwned?.({ ...resource, object: live });
+    else if (!takesOwnership) throw new Error(`${formatResource(resource)} exists and cannot be imported into the current release: ${problem}`);
     existing.push({ ...resource });
   }
   return existing;

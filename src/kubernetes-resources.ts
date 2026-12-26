@@ -8,6 +8,7 @@ import { readKubernetesDocuments } from "./kubernetes-yaml.js";
 import { isRecord } from "./record.js";
 
 export type KubernetesObject = Record<string, unknown>;
+export type WriteResult = "created" | "updated";
 
 /** An object of a manifest, together with its place in the cluster. */
 export interface KubernetesResource {
@@ -114,12 +115,12 @@ export class KubernetesObjects {
     resource.object = object;
   }
 
-  async create(resource: KubernetesResource): Promise<void> {
+  async create(resource: KubernetesResource): Promise<WriteResult> {
     const { mapping, namespace, object } = resource;
-    updateResource(resource, await this.send({ method: "POST", path: getCollectionPath(mapping, namespace), query: { fieldManager }, body: withResourceVersion(object, "") }));
+    return this.write(resource, { method: "POST", path: getCollectionPath(mapping, namespace), query: { fieldManager }, body: withResourceVersion(object, "") });
   }
 
-  async replace(resource: KubernetesResource, query: KubernetesRequest["query"]): Promise<void> {
+  async replace(resource: KubernetesResource, query: KubernetesRequest["query"]): Promise<WriteResult> {
     const { object } = resource;
     const metadata = getMetadata(object);
     let body = object;
@@ -130,15 +131,22 @@ export class KubernetesObjects {
         // The server explains what is wrong.
       }
     }
-    updateResource(resource, await this.send({ method: "PUT", path: getPath(resource), query: { fieldManager, ...query }, body }));
+    return this.write(resource, { method: "PUT", path: getPath(resource), query: { fieldManager, ...query }, body });
   }
 
-  async patch(resource: KubernetesResource, body: unknown, { contentType, query }: PatchOptions): Promise<void> {
-    updateResource(resource, await this.send({ method: "PATCH", path: getPath(resource), query: { fieldManager, ...query }, contentType, body }));
+  async patch(resource: KubernetesResource, body: unknown, { contentType, query }: PatchOptions): Promise<WriteResult> {
+    return this.write(resource, { method: "PATCH", path: getPath(resource), query: { fieldManager, ...query }, contentType, body });
   }
 
-  async delete(resource: KubernetesResource, propagationPolicy: string): Promise<void> {
-    await retry(isConflict, () => this.send({ method: "DELETE", path: getPath(resource), body: { propagationPolicy } }));
+  async delete(resource: KubernetesResource, propagationPolicy: string, { requireUid = false } = {}): Promise<void> {
+    const path = getPath(resource);
+    if (requireUid) {
+      const { uid } = getMetadata(resource.object);
+      if (typeof uid !== "string" || uid === "") throw new Error(`cannot clean up ${path} without a UID`);
+      await this.send({ method: "DELETE", path, body: { propagationPolicy, preconditions: { uid } } });
+      return;
+    }
+    await retry(isConflict, () => this.send({ method: "DELETE", path, body: { propagationPolicy } }));
   }
 
   private async checkNamespace(namespace: string): Promise<void> {
@@ -149,9 +157,20 @@ export class KubernetesObjects {
     }
   }
 
+  private request(request: KubernetesRequest) {
+    return this.client.request(this.signal === undefined ? request : { ...request, signal: this.signal });
+  }
+
   private async send(request: KubernetesRequest): Promise<KubernetesObject> {
-    const { body } = await this.client.request(this.signal === undefined ? request : { ...request, signal: this.signal });
+    const { body } = await this.request(request);
     return isRecord(body) ? body : {};
+  }
+
+  /** An apply can create or update an object, even if the preceding GET suggested the opposite. */
+  private async write(resource: KubernetesResource, request: KubernetesRequest): Promise<WriteResult> {
+    const { body, statusCode } = await this.request(request);
+    updateResource(resource, isRecord(body) ? body : {});
+    return statusCode === 201 ? "created" : "updated";
   }
 
   private async locate(object: KubernetesObject): Promise<KubernetesResource> {

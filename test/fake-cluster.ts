@@ -222,6 +222,10 @@ export async function startFakeCluster(options: FakeClusterOptions = {}): Promis
     const body = request.body as FakeObject;
     if (method === "DELETE") {
       if (current === undefined) return refuseMissing();
+      const preconditions = body?.preconditions;
+      if (isObject(preconditions) && preconditions.uid !== undefined && preconditions.uid !== current.metadata.uid) {
+        return refuse(409, "Conflict", `UID precondition failed for ${getQualifiedName(resource)} "${name}"`);
+      }
       if (options.deleteDelayMs !== undefined && resource.kind !== "Secret") setTimeout(() => remove(resource, current), options.deleteDelayMs).unref();
       else if (!isDryRun) remove(resource, current);
       return { code: 200, body: { kind: "Status", apiVersion: "v1", metadata: {}, status: "Success", details: { name, group, kind: plural, uid: current.metadata.uid } } };

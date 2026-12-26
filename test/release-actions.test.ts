@@ -244,6 +244,96 @@ test("a cancelled installation is undone if wanted", async () => {
   }, { getStatus: getJobStatus, onRequest: ({ method, path: url }) => { if (method === "PATCH" && url.includes("/jobs/")) setTimeout(() => controller.abort(new Error("enough")), 50); } });
 });
 
+test("upgrade cleanup and automatic rollback skip rejected creates and other writers' objects", async () => {
+  const chart = createTestChart({ "a.yaml": configMap("added"), "b.yaml": configMap("race"), "c.yaml": configMap("blocked") });
+  for (const serverSideApply of [false, true]) for (const [cleanupOnFail, rollbackOnFailure] of [[true, false], [false, true], [true, true]] as const) {
+    let reads = 0;
+    await withCluster(async ({ cluster, kubeConfig, storage }) => {
+      const options = { ...target, kubeConfig, serverSideApply, onWarning: () => {} };
+      await installChart(simple, options, storage);
+      const uid = cluster.getObject("ConfigMap", "default", "race")?.metadata.uid;
+      await assert.rejects(upgradeRelease(chart, { ...options, cleanupOnFail, rollbackOnFailure, timeoutMs: 5000 }, storage),
+        serverSideApply ? /blocked by policy/u : /"race" already exists/u);
+      assert.equal(cluster.getObject("ConfigMap", "default", "race")?.metadata.uid, uid);
+      assert.equal(cluster.getObject("ConfigMap", "default", "added"), undefined);
+      if (rollbackOnFailure) assert.equal((await storage.list({ namespace: "default" })).at(-1)?.status, "deployed");
+      const deletes = cluster.requests.filter(({ method }) => method === "DELETE");
+      assert.deepEqual(deletes.map(({ path }) => path), ["/api/v1/namespaces/default/configmaps/added"]);
+      assert.ok((deletes[0]?.body as { preconditions?: { uid?: string } }).preconditions?.uid);
+    }, {
+      objects: [{ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "race", namespace: "default" } }],
+      refuse: ({ method, path }) => {
+        // The other writer's object only becomes visible when we try to create it.
+        if (method === "GET" && path.endsWith("/race") && ++reads <= 2) return { code: 404, reason: "NotFound", message: "not found" };
+        if (method === "PATCH" && path.endsWith("/blocked")) return { code: 403, reason: "Forbidden", message: "blocked by policy" };
+        return undefined;
+      },
+    });
+  }
+});
+
+test("rollback cleanup cannot delete a replacement with the same name", async () => {
+  const chart = createTestChart({ "a.yaml": configMap("added"), "b.yaml": configMap("one") });
+  let rollingBack = false;
+  let replace = (): void => {};
+  await withCluster(async ({ cluster, kubeConfig, storage, listRevisions }) => {
+    const options = { ...target, kubeConfig, onWarning: () => {} };
+    await installChart(chart, options, storage);
+    await upgradeRelease(simple, options, storage);
+    rollingBack = true;
+    replace = () => cluster.changeObject("ConfigMap", "default", "added", (object) => { object.metadata.uid = "replacement"; });
+    await assert.rejects(rollbackRelease({ ...options, cleanupOnFail: true }, storage), ({ cause }: HelmOperationError) =>
+      cause instanceof ReleaseCleanupError && /blocked by policy.*UID precondition failed/u.test(cause.message));
+    assert.equal(cluster.getObject("ConfigMap", "default", "added")?.metadata.uid, "replacement");
+    assert.match((await listRevisions()).at(-1) ?? "", /^3 failed: .*blocked by policy/u);
+  }, {
+    refuse: ({ method, path }) => {
+      if (!rollingBack || method !== "PATCH" || !path.endsWith("/one")) return undefined;
+      replace();
+      return { code: 403, reason: "Forbidden", message: "blocked by policy" };
+    },
+  });
+});
+
+test("automatic rollback uses the original UID even after reading a replacement", async () => {
+  const chart = createTestChart({ "a.yaml": configMap("added"), "b.yaml": configMap("one") });
+  let cluster: FakeCluster | undefined;
+  await withCluster(async (context) => {
+    const { kubeConfig, storage } = context;
+    const options = { ...target, kubeConfig, onWarning: () => {} };
+    await installChart(simple, options, storage);
+    cluster = context.cluster;
+    await assert.rejects(upgradeRelease(chart, { ...options, rollbackOnFailure: true }, storage), /UID precondition failed/u);
+    assert.equal(cluster.getObject("ConfigMap", "default", "added")?.metadata.uid, "replacement");
+  }, {
+    refuse: ({ method, path }) => {
+      if (!cluster || method !== "PATCH" || !path.endsWith("/one")) return undefined;
+      const added = cluster.getObject("ConfigMap", "default", "added");
+      if (!added || added.metadata.uid === "replacement") return undefined;
+      cluster.changeObject("ConfigMap", "default", "added", (object) => { object.metadata.uid = "replacement"; });
+      return { code: 403, reason: "Forbidden", message: "blocked by policy" };
+    },
+  });
+});
+
+test("cleanup reports a missing creation UID without issuing a delete by name", async () => {
+  const chart = createTestChart({ "a.yaml": configMap("added"), "b.yaml": configMap("blocked") });
+  await withCluster(async ({ cluster, kubeConfig, storage }) => {
+    const options = { ...target, kubeConfig, onWarning: () => {} };
+    await installChart(simple, options, storage);
+    await assert.rejects(upgradeRelease(chart, { ...options, cleanupOnFail: true }, storage), /blocked by policy.*without a UID/u);
+    assert.ok(cluster.getObject("ConfigMap", "default", "added"));
+    assert.ok(!cluster.requests.some(({ method }) => method === "DELETE"));
+  }, {
+    getStatus: ({ metadata }) => {
+      if (metadata.name === "added") delete metadata.uid;
+      return undefined;
+    },
+    refuse: ({ method, path }) => method === "PATCH" && path.endsWith("/blocked")
+      ? { code: 403, reason: "Forbidden", message: "blocked by policy" } : undefined,
+  });
+});
+
 test("a rollback whose hooks fail is recorded as failed", async () => {
   await withCluster(async ({ kubeConfig, storage, listRevisions }) => {
     const options = { ...target, kubeConfig };

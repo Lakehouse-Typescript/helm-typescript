@@ -1,5 +1,5 @@
 import type { ColorMode } from "./environment.js";
-import { runHelmReleaseOperation } from "./error-definitions.js";
+import { ReleaseCleanupError, runHelmReleaseOperation } from "./error-definitions.js";
 import { errorMessage, withErrorPrefix } from "./go-errors.js";
 import { quoteGoString } from "./go-quote.js";
 import { formatGoLocalTime } from "./go-timestamp.js";
@@ -52,7 +52,11 @@ export async function rollbackRelease(
 
 const maxDescriptionLength = 256;
 
-export async function rollBack(session: ReleaseSession, options: RollbackReleaseOptions): Promise<HelmStoredRelease> {
+export async function rollBack(
+  session: ReleaseSession,
+  options: RollbackReleaseOptions,
+  rollbackResources?: readonly KubernetesResource[],
+): Promise<HelmStoredRelease> {
   const { releaseName: name, revision: wantedRevision = 0, description = "", dryRun = "none" } = options;
   const { log, records } = session;
   const { length } = [...description];
@@ -74,6 +78,7 @@ export async function rollBack(session: ReleaseSession, options: RollbackRelease
     forcesConflicts: options.forceConflicts === true,
     replacesObjects: options.forceReplace === true,
     upgradesFieldManager: true,
+    ...(rollbackResources === undefined ? {} : { rollbackResources }),
   };
   checkUpdateSettings(updateSettings);
 
@@ -152,7 +157,7 @@ async function changeObjects(
     log.warn(`Rollback ${quoteGoString(name)} failed: ${getFailure(session, error).problem}`);
     await finalRecords.record({ ...current, status: "superseded" });
     const { cause } = await recordFailure(error, "Rollback");
-    if (options.cleanupOnFail) await deleteCreated(session, created);
+    if (options.cleanupOnFail) await deleteCreated(session, created, cause);
     throw cause;
   }
   try {
@@ -165,12 +170,12 @@ async function changeObjects(
   await runRollbackHooks("post-rollback");
 }
 
-async function deleteCreated(session: ReleaseSession, created: readonly KubernetesResource[]): Promise<void> {
+async function deleteCreated(session: ReleaseSession, created: readonly KubernetesResource[], cause: unknown): Promise<void> {
   const { log } = session;
   log.debug("cleanup on fail set, cleaning up resources", ["count", created.length]);
-  const problems = created.length === 0 ? [] : await deleteResources(session.withoutSignal().objects, created, "Background", log);
+  const problems = created.length === 0 ? [] : await deleteResources(session.withoutSignal().objects, created, "Background", log, { requireUid: true });
   if (problems.length > 0) {
-    throw new Error(`an error occurred while cleaning up resources. original rollback error: unable to cleanup resources: ${problems.map(errorMessage).join(", ")}`);
+    throw new ReleaseCleanupError(`an error occurred while cleaning up resources. original rollback error: ${errorMessage(cause)}: unable to cleanup resources: ${problems.map(errorMessage).join(", ")}`, { cause });
   }
   log.debug("resource cleanup complete");
 }

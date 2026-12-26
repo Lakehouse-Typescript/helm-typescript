@@ -76,6 +76,8 @@ interface UpgradeResources {
   /** Those of the last revision, and others that the release takes over. */
   readonly originals: readonly KubernetesResource[];
   readonly targets: readonly KubernetesResource[];
+  /** Objects outside the last manifest that already belonged to this release before the upgrade. */
+  readonly alreadyOwned: readonly KubernetesResource[];
 }
 
 async function upgrade(session: ReleaseSession, chart: HelmChart, options: UpgradeChartOptions): Promise<HelmStoredRelease> {
@@ -190,8 +192,11 @@ async function locateResources(
   const originals = await buildOriginals(objects, original.manifest ?? "", namespace);
   markOwnership(targets, release);
   const added = targets.filter((target) => !originals.some((resource) => isSameResource(resource, target) && resource.mapping.version === target.mapping.version));
-  const existing = await withErrorPrefix("unable to continue with update", () => findExistingResources(objects, added, release, { takesOwnership }));
-  return { originals: [...originals, ...existing], targets };
+  const alreadyOwned: KubernetesResource[] = [];
+  const existing = await withErrorPrefix("unable to continue with update", () => findExistingResources(objects, added, release, {
+    takesOwnership, onOwned: (resource) => alreadyOwned.push(resource),
+  }));
+  return { originals: [...originals, ...existing], targets, alreadyOwned };
 }
 
 async function buildOriginals(objects: KubernetesObjects, manifest: string, namespace: string): Promise<KubernetesResource[]> {
@@ -211,13 +216,14 @@ async function buildOriginals(objects: KubernetesObjects, manifest: string, name
 interface UpgradeProblem {
   readonly error: unknown;
   readonly created: readonly KubernetesResource[];
+  readonly alreadyOwned: readonly KubernetesResource[];
 }
 
 async function changeObjects(
   session: ReleaseSession,
   original: HelmStoredRelease,
   release: ActiveRelease,
-  { originals, targets }: UpgradeResources,
+  { originals, targets, alreadyOwned }: UpgradeResources,
   updateSettings: UpdateSettings,
   options: UpgradeChartOptions,
 ): Promise<UpgradeProblem | undefined> {
@@ -240,12 +246,12 @@ async function changeObjects(
     if (!options.disableHooks) await withErrorPrefix("post-upgrade hooks failed", () => runHooks(session, release, "post-upgrade", settings));
     return undefined;
   } catch (error) {
-    return { error, created };
+    return { error, created, alreadyOwned };
   }
 }
 
 /** Records that an upgrade failed, and cleans up as far as the options ask for it. Returns the error to report. */
-async function failUpgrade(session: ReleaseSession, release: ActiveRelease, { error, created }: UpgradeProblem, options: UpgradeChartOptions): Promise<unknown> {
+async function failUpgrade(session: ReleaseSession, release: ActiveRelease, { error, created, alreadyOwned }: UpgradeProblem, options: UpgradeChartOptions): Promise<unknown> {
   const { name } = release;
   const { cause, problem } = getFailure(session, error);
   const fail = (text: string): Error => new ReleaseCleanupError(text, { cause });
@@ -257,7 +263,7 @@ async function failUpgrade(session: ReleaseSession, release: ActiveRelease, { er
   await cleanUp.records.record(release);
   if (options.cleanupOnFail && created.length > 0) {
     log.debug("cleanup on fail set", ["cleaning_resources", created.length]);
-    const problems = await deleteResources(cleanUp.objects, created, "Background", log);
+    const problems = await deleteResources(cleanUp.objects, created, "Background", log, { requireUid: true });
     if (problems.length > 0) {
       return fail(`an error occurred while cleaning up resources. original upgrade error: ${problem}: unable to cleanup resources: ${problems.map(errorMessage).join(", ")}`);
     }
@@ -276,11 +282,14 @@ async function failUpgrade(session: ReleaseSession, release: ActiveRelease, { er
   if (successful === undefined) return fail(`unable to find a previously successful release when attempting to rollback. original upgrade error: ${problem}`);
   const { waitStrategy, timeoutMs } = getHookSettings(options, true, true);
   const { serverSideApply = "auto", waitForJobs = false, disableHooks = false, forceReplace = false, forceConflicts = false } = options;
+  // The failed manifest can include objects that we never got to or that another writer created.
+  const removable = alreadyOwned.filter((resource) => !created.some((added) => isSameResource(resource, added)));
+  if (!options.cleanupOnFail) removable.push(...created);
   try {
     await rollBack(cleanUp, {
       releaseName: name, revision: successful.revision, historyMax: 0,
       wait: waitStrategy, timeoutMs, serverSideApply, waitForJobs, disableHooks, forceReplace, forceConflicts,
-    });
+    }, removable);
   } catch (failure) {
     return fail(`an error occurred while rolling back the release. original upgrade error: ${problem}: ${errorMessage(failure)}`);
   }

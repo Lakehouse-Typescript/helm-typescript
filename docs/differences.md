@@ -19,6 +19,13 @@ lists where it differs on purpose.
 - `test --filter` keeps the other tests in the stored release while it runs. Helm stores them
   again only at the end.
 - `upgrade --cleanup-on-fail` also removes new objects when the upgrade is interrupted.
+- For upgrades and rollbacks, `--cleanup-on-fail` only deletes objects that Kubernetes
+  confirmed it created with HTTP 201. Each delete requires the UID returned at creation.
+  If the UID is missing or a replacement has the same name, cleanup reports an error
+  and leaves the object in place.
+- When an upgrade rolls back automatically, it can remove objects it created or
+  confirmed the release already owned before the upgrade. It checks the UID in
+  both cases. A name in the failed manifest alone is insufficient.
 - `uninstall --ignore-not-found` only ignores releases that do not exist. Helm also ignores
   missing permissions.
 - `--hide-secret` also hides Secrets that are hooks.
