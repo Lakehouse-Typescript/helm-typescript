@@ -1,4 +1,6 @@
-# Helm features
+# Helm TypeScript features
+
+[Quick start](README.md#quick-start) · [helm-typescript](README.md)
 
 ## Develop charts
 

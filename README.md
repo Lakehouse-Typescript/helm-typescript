@@ -1,8 +1,8 @@
-# Helm TypeScript
+# Helm TypeScript — Kubernetes chart SDK and CLI
 
-Node.js 22.19.0+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+Create, lint, and render Helm charts for Kubernetes from a TypeScript SDK or the command line. Use Helm 4.3.3 chart workflows to manage dependencies and prepare releases.
 
-Helm TypeScript brings Helm v4.3.3 chart workflows to a TypeScript SDK and command-line tool.
+Node.js 22.19.0+ · [`helm-typescript` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
 [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
 

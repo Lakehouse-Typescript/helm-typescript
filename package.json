@@ -1,7 +1,7 @@
 {
   "name": "helm-typescript",
   "version": "0.3.0",
-  "description": "Create, lint, and render Helm charts with a TypeScript SDK and CLI.",
+  "description": "Create, lint, and render Helm charts for Kubernetes from a TypeScript SDK or the command line.",
   "keywords": [
     "helm",
     "kubernetes",
