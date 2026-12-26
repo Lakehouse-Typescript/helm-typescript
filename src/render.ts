@@ -60,6 +60,7 @@ export interface WriteRenderedChartOptions {
 interface ChartTemplateEntry {
   readonly file: ChartFile;
   readonly name: string;
+  readonly depth: number;
   readonly basePath: string;
   readonly context: GoMap;
 }
@@ -145,14 +146,8 @@ function createChartFunctions(options: AsyncRenderOptions): FunctionTable {
   return functions;
 }
 
-function compareTemplateRegistrationOrder(
-  left: { readonly name: string },
-  right: { readonly name: string },
-): number {
-  const leftDepth = left.name.split("/").length - 1;
-  const rightDepth = right.name.split("/").length - 1;
-  if (leftDepth !== rightDepth) return rightDepth - leftDepth;
-  return compareUtf8(right.name, left.name);
+function compareTemplateRegistrationOrder(left: ChartTemplateEntry, right: ChartTemplateEntry): number {
+  return right.depth - left.depth || compareUtf8(right.name, left.name);
 }
 
 /** Lists the templates of a chart and its dependencies, together with the data for each. */
@@ -171,7 +166,8 @@ function collectChartTemplates({ chart, values }: PreparedChart, commonContext: 
     const isLibrary = String(current.metadata.type ?? "").toLowerCase() === "library";
     for (const file of [...current.templates].sort((left, right) => compareUtf8(left.name, right.name))) {
       if (isLibrary && !path.posix.basename(file.name).startsWith("_")) continue;
-      entries.push({ file, name: path.posix.join(fullPath, file.name), basePath: `${fullPath}/templates`, context });
+      const name = path.posix.join(fullPath, file.name);
+      entries.push({ file, name, depth: name.split("/").length - 1, basePath: `${fullPath}/templates`, context });
     }
     for (const dependency of current.dependencies) {
       const { name } = dependency.metadata;
