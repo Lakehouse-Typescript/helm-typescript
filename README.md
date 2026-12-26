@@ -28,7 +28,7 @@ rendered Kubernetes manifests.
 
 - [Command line](docs/cli.md)
 - [TypeScript SDK](docs/sdk.md)
-- [Differences from Helm](docs/differences.md)
+- [Helm compatibility](docs/differences.md)
 
 ## Budget dependency archives
 

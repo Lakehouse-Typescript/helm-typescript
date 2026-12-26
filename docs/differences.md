@@ -1,8 +1,8 @@
-# Differences from Helm
+# Helm compatibility
 
-helm follows Helm 4.3.3: the same output, the same requests to a cluster and
-the same error texts. The tests compare it with recordings of the real Helm. This page
-lists where it differs on purpose.
+Tests compare command output, cluster requests, and error messages with
+recordings from Helm 4.3.3. Use this guide to configure validation, chart
+downloads, and release recovery.
 
 ## Safer behavior
 
@@ -49,10 +49,10 @@ asks the server to check them, which finds the same unknown and wrong fields. Cl
 older than Kubernetes 1.25 do not report unknown fields. `--disable-openapi-validation` is
 accepted and has no effect.
 
-## Repositories that cannot be reached
+## Chart repositories
 
-`dependency update` and `dependency build` only need the repositories that the chart uses.
-Helm also fails when it has never been able to read one of the other configured repositories.
+`dependency update` and `dependency build` contact only the repositories
+the chart uses. Other configured repositories can stay offline.
 
 ## Output
 
