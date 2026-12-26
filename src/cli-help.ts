@@ -65,13 +65,18 @@ By default, the default directories depend on the Operating System. The defaults
 
 /** The help text of Helm itself, which also lists the commands of plugins. */
 export function rootHelpText(plugins: readonly PluginCommand[] = []): string {
-  return `${rootHelpLongDescription()}\n${rootUsageText(plugins, { listsHelpFlag: true })}`;
+  return `${rootHelpLongDescription()}\n${rootUsageText(plugins, "help")}`;
 }
 
-/** Helm lists its help flag only when it prints its own help text, and not below an error. */
-export function rootUsageText(plugins: readonly PluginCommand[], { listsHelpFlag }: { readonly listsHelpFlag: boolean }): string {
+/** Keep the local CLI aliases out of upstream Helm completions and error messages. */
+export function rootUsageText(plugins: readonly PluginCommand[], mode: "help" | "completion" | "error"): string {
   const environment = getHelmEnvironment();
   const colorMode = getDefaultColorMode();
+  const rootFlags = {
+    help: "  -h, --help                            show this help\n      --version                         print the version\n",
+    completion: "  -h, --help                            help for helm\n",
+    error: "",
+  };
   const listedCommands = describeSubcommands("", plugins);
   const nameWidth = Math.max(minimumNameWidth, ...listedCommands.map(({ name }) => name.length));
   return `Usage:
@@ -85,7 +90,7 @@ Flags:
       --colour string                   use colored output (never, auto, always) (default ${JSON.stringify(colorMode)})
       --content-cache string            path to the directory containing cached content (e.g. charts) (default ${JSON.stringify(environment.HELM_CONTENT_CACHE)})
       --debug                           enable verbose output
-${listsHelpFlag ? "  -h, --help                            show this help\n      --version                         print the version\n" : ""}      --kube-apiserver string           the address and the port for the Kubernetes API server
+${rootFlags[mode]}      --kube-apiserver string           the address and the port for the Kubernetes API server
       --kube-as-group stringArray       group to impersonate for the operation, this flag can be repeated to specify multiple groups.
       --kube-as-user string             username to impersonate for the operation
       --kube-ca-file string             the certificate authority file for the Kubernetes API server connection

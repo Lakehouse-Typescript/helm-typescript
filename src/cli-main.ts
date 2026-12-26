@@ -121,7 +121,7 @@ async function runHelpCommand(arguments_: readonly string[]): Promise<void> {
   const plugins = await loadPluginCommands();
   const plugin = plugins.find((candidate) => candidate.name === positionals[0]);
   if (plugin !== undefined) printOutput(invokedHelp(pluginHelpText(plugin)));
-  else printWarning(`Unknown help topic [${positionals.map(quoteWithBackquotes).join(" ")}]\n${rootUsageText(plugins, { listsHelpFlag: false })}`);
+  else printWarning(`Unknown help topic [${positionals.map(quoteWithBackquotes).join(" ")}]\n${rootUsageText(plugins, "error")}`);
 }
 
 function invokedHelp(text: string): string {

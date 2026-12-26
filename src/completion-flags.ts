@@ -12,7 +12,7 @@ export interface DocumentedFlag {
 
 /** Reads the flags of a command from its help text, the global ones first. */
 export function listDocumentedFlags(path: CommandPath | "help" | ""): readonly DocumentedFlag[] {
-  const help = path === "" ? rootUsageText([], { listsHelpFlag: true }) : readCommandHelp(path);
+  const help = path === "" ? rootUsageText([], "completion") : readCommandHelp(path);
   const [ownHelp = "", globalHelp = ""] = help.slice(help.indexOf("\nFlags:\n")).split("\nGlobal Flags:\n");
   return [...parseFlagLines(globalHelp), ...parseFlagLines(ownHelp)];
 }
