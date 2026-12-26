@@ -63,6 +63,8 @@ export interface FakeClusterOptions {
   readonly getStatus?: (object: FakeObject) => JsonObject | undefined;
   readonly statusDelayMs?: number;
   readonly deleteDelayMs?: number;
+  /** Refuse unguarded deletes of live release objects when checking the TypeScript client. */
+  readonly requireReleaseUid?: boolean;
   readonly onRequest?: (request: FakeRequest) => void;
   /** Reads a body that is not JSON. */
   readonly decodeBody?: (body: Buffer, contentType: string) => unknown;
@@ -223,6 +225,10 @@ export async function startFakeCluster(options: FakeClusterOptions = {}): Promis
     if (method === "DELETE") {
       if (current === undefined) return refuseMissing();
       const preconditions = body?.preconditions;
+      if (options.requireReleaseUid && current.metadata.annotations?.["meta.helm.sh/release-name"] &&
+          (!isObject(preconditions) || !preconditions.uid)) {
+        return refuse(409, "Conflict", `missing UID precondition for ${getQualifiedName(resource)} "${name}"`);
+      }
       if (isObject(preconditions) && preconditions.uid !== undefined && preconditions.uid !== current.metadata.uid) {
         return refuse(409, "Conflict", `UID precondition failed for ${getQualifiedName(resource)} "${name}"`);
       }

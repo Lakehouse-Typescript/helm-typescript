@@ -8,7 +8,7 @@ import type { KubernetesResource } from "./kubernetes-resources.js";
 import { createWaiter } from "./kubernetes-wait.js";
 import { runHooks } from "./release-hooks.js";
 import { assertReleaseName } from "./release-names.js";
-import { markOwnership } from "./release-ownership.js";
+import { isOwnedBy, markOwnership } from "./release-ownership.js";
 import {
   getApplyMethod, getFailure, getHistoryMaximum, getHookSettings, resolveServerSideApply,
   type HelmDryRun, type ReleaseChangeOptions, type ServerSideApplySetting,
@@ -75,6 +75,7 @@ export async function rollBack(
   const isServerSide = resolveServerSideApply(options.serverSideApply, previous.applyMethod);
   const updateSettings: UpdateSettings = {
     isServerSide,
+    canDelete: (object) => isOwnedBy(object, current),
     forcesConflicts: options.forceConflicts === true,
     replacesObjects: options.forceReplace === true,
     upgradesFieldManager: true,
@@ -134,11 +135,13 @@ async function changeObjects(
   const { name } = release;
   const settings = getHookSettings(options, updateSettings.isServerSide);
   const { records: finalRecords } = session.withoutSignal();
+  let created: readonly KubernetesResource[] = [];
   const recordFailure = async (error: unknown, subject: "Release" | "Rollback"): Promise<ReturnType<typeof getFailure>> => {
     const failure = getFailure(session, error);
     release.status = "failed";
     release.description = `${subject} ${quoteGoString(name)} failed: ${failure.problem}`;
     await finalRecords.record(release);
+    if (options.cleanupOnFail && created.length > 0) await deleteCreated(session, created, failure.cause);
     return failure;
   };
   const runRollbackHooks = async (event: "pre-rollback" | "post-rollback"): Promise<void> => {
@@ -152,13 +155,13 @@ async function changeObjects(
 
   if (options.disableHooks) log.debug("rollback hooks disabled", ["name", name]);
   await runRollbackHooks("pre-rollback");
-  const { created, error } = await updateResources(objects, originals, targets, updateSettings, log);
+  const result = await updateResources(objects, originals, targets, updateSettings, log);
+  created = result.created;
+  const { error } = result;
   if (error !== undefined) {
     log.warn(`Rollback ${quoteGoString(name)} failed: ${getFailure(session, error).problem}`);
     await finalRecords.record({ ...current, status: "superseded" });
-    const { cause } = await recordFailure(error, "Rollback");
-    if (options.cleanupOnFail) await deleteCreated(session, created, cause);
-    throw cause;
+    throw (await recordFailure(error, "Rollback")).cause;
   }
   try {
     await createWaiter(settings.waitStrategy, objects, log)
@@ -173,7 +176,7 @@ async function changeObjects(
 async function deleteCreated(session: ReleaseSession, created: readonly KubernetesResource[], cause: unknown): Promise<void> {
   const { log } = session;
   log.debug("cleanup on fail set, cleaning up resources", ["count", created.length]);
-  const problems = created.length === 0 ? [] : await deleteResources(session.withoutSignal().objects, created, "Background", log, { requireUid: true });
+  const problems = await deleteResources(session.withoutSignal().objects, created, "Background", log, { requireUid: true });
   if (problems.length > 0) {
     throw new ReleaseCleanupError(`an error occurred while cleaning up resources. original rollback error: ${errorMessage(cause)}: unable to cleanup resources: ${problems.map(errorMessage).join(", ")}`, { cause });
   }

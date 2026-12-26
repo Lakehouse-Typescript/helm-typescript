@@ -50,7 +50,7 @@ export interface InstallChartOptions extends ReleaseRenderingOptions, ReleaseCha
   readonly takeOwnership?: boolean;
   /** Lets the server work out the changes. This is the default. */
   readonly serverSideApply?: boolean;
-  /** Uninstalls the release again when the installation fails. */
+  /** On failure, uninstalls the release and removes only objects created by this install. */
   readonly rollbackOnFailure?: boolean;
   /** Has no effect: the server checks objects itself. */
   readonly disableOpenApiValidation?: boolean;
@@ -103,10 +103,11 @@ async function install(session: ReleaseSession, chart: HelmChart, options: Named
   if (options.createNamespace) await createNamespace(session, isServerSide);
   if (options.replace) await replaceRelease(session, release);
   await records.create(release);
+  const created: KubernetesResource[] = [];
   try {
-    await createObjects(session, release, resources, existing, options);
+    await createObjects(session, release, resources, existing, options, created);
   } catch (error) {
-    throw await failInstall(session, release, error, options);
+    throw await failInstall(session, release, error, options, created);
   }
   release.status = "deployed";
   release.description = options.description || "Install complete";
@@ -192,14 +193,18 @@ async function createObjects(
   resources: readonly KubernetesResource[],
   existing: readonly KubernetesResource[],
   options: InstallChartOptions,
+  created: KubernetesResource[],
 ): Promise<void> {
   const { log, objects } = session;
   const settings = getHookSettings(options, options.serverSideApply !== false, options.rollbackOnFailure);
   if (!options.disableHooks) await withErrorPrefix("failed pre-install", () => runHooks(session, release, "pre-install", settings));
   if (existing.length > 0) {
-    const { error } = await updateResources(objects, existing, resources, getUpdateSettings(options), log);
+    const { created: added, error } = await updateResources(objects, existing, resources, getUpdateSettings(options), log);
+    for (const resource of added) created.push(resource);
     if (error !== undefined) throw error;
-  } else if (resources.length > 0) await createResources(objects, resources, settings, log);
+  } else if (resources.length > 0) {
+    await createResources(objects, resources, settings, log, options.rollbackOnFailure ? (resource) => created.push(resource) : undefined);
+  }
   await createWaiter(settings.waitStrategy, objects, log)
     .waitUntilReady(resources, settings.timeoutMs, { includesJobs: options.waitForJobs === true });
   if (!options.disableHooks) await withErrorPrefix("failed post-install", () => runHooks(session, release, "post-install", settings));
@@ -216,14 +221,14 @@ function getUpdateSettings({ serverSideApply: isServerSide = true, forceConflict
 }
 
 /** Records that an installation failed, or removes the release again. Returns the error to report. */
-async function failInstall(session: ReleaseSession, release: ActiveRelease, error: unknown, options: InstallChartOptions): Promise<unknown> {
+async function failInstall(
+  session: ReleaseSession, release: ActiveRelease, error: unknown, options: InstallChartOptions, created: readonly KubernetesResource[],
+): Promise<unknown> {
   const { name } = release;
   const { cause, problem } = getFailure(session, error);
-  release.status = "failed";
-  release.description = `Release ${quoteGoString(name)} failed: ${problem}`;
   const cleanUp = session.withoutSignal();
   if (!options.rollbackOnFailure) {
-    await cleanUp.records.record(release);
+    await cleanUp.records.record({ ...release, status: "failed", description: `Release ${quoteGoString(name)} failed: ${problem}` });
     return cause;
   }
   session.log.debug("install failed and rollback-on-failure is set, uninstalling release", ["release", name]);
@@ -235,7 +240,7 @@ async function failInstall(session: ReleaseSession, release: ActiveRelease, erro
       disableHooks,
       wait: getHookSettings({ ...(wait === undefined ? {} : { wait }) }, true, true).waitStrategy,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
-    });
+    }, { revision: release.revision, created });
   } catch (failure) {
     return new ReleaseCleanupError(`an error occurred while uninstalling the release. original install error: ${problem}: ${errorMessage(failure)}`, { cause });
   }

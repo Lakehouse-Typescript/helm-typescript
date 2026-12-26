@@ -12,7 +12,7 @@ import { getReleaseValues } from "./release-get.js";
 import { runHooks } from "./release-hooks.js";
 import type { InstallChartOptions } from "./release-install.js";
 import { assertReleaseName } from "./release-names.js";
-import { findExistingResources, markOwnership } from "./release-ownership.js";
+import { findExistingResources, isOwnedBy, markOwnership } from "./release-ownership.js";
 import {
   createRevision, getApplyMethod, getFailure, getHistoryMaximum, getHookSettings, planRendering, readClusterFacts, resolveServerSideApply,
   type ServerSideApplySetting,
@@ -120,6 +120,7 @@ async function upgrade(session: ReleaseSession, chart: HelmChart, options: Upgra
   }
   const updateSettings: UpdateSettings = {
     isServerSide,
+    canDelete: (object) => isOwnedBy(object, release),
     forcesConflicts: options.forceConflicts === true,
     replacesObjects: options.forceReplace === true,
     // Fields that Helm set with patches of its own would otherwise conflict with those that the server sets now.

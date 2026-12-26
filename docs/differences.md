@@ -18,7 +18,17 @@ lists where it differs on purpose.
   `pending-rollback`, which blocks the next upgrade.
 - `test --filter` keeps the other tests in the stored release while it runs. Helm stores them
   again only at the end.
+- `install --rollback-on-failure` removes only chart objects that Kubernetes confirmed
+  this install created with HTTP 201. It checks both current ownership and the original
+  UID. An existing object survives even if `--take-ownership` or `--replace` updated it.
+  Cleanup does not undo those updates. It stops if the latest release revision or
+  its pending status has changed.
+- Uninstall, upgrade and rollback check ownership before removing chart objects.
+  They warn and skip objects that no longer belong to the release. Each delete uses
+  the checked object's UID, so a replacement with the same name survives.
 - `upgrade --cleanup-on-fail` also removes new objects when the upgrade is interrupted.
+- `rollback --cleanup-on-fail` also removes new objects when waiting for readiness
+  or running a post-rollback hook fails, including when the caller cancels.
 - For upgrades and rollbacks, `--cleanup-on-fail` only deletes objects that Kubernetes
   confirmed it created with HTTP 201. Each delete requires the UID returned at creation.
   If the UID is missing or a replacement has the same name, cleanup reports an error

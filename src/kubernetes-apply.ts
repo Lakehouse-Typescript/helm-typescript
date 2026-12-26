@@ -26,6 +26,8 @@ export interface UpdateSettings extends CreateSettings {
   readonly usesLiveCustomResource?: boolean;
   /** During automatic rollback, only these objects may be removed, with their original UIDs. */
   readonly rollbackResources?: readonly KubernetesResource[];
+  /** Checks the live object before pruning resources absent from the new manifest. */
+  readonly canDelete?: (object: KubernetesObject) => boolean;
 }
 
 export interface UpdateResult {
@@ -41,11 +43,20 @@ const resourcePolicy = "helm.sh/resource-policy";
 /** Makes the server reject objects with fields that it doesn't know. */
 const strictFields = { fieldValidation: "Strict" };
 
-export async function createResources(objects: KubernetesObjects, resources: readonly KubernetesResource[], settings: CreateSettings, log: HelmLog): Promise<void> {
+export async function createResources(
+  objects: KubernetesObjects,
+  resources: readonly KubernetesResource[],
+  settings: CreateSettings,
+  log: HelmLog,
+  onCreated?: (resource: KubernetesResource) => void,
+): Promise<void> {
   if (settings.forcesConflicts && !settings.isServerSide) throw new Error(`invalid client create option(s): ${unusedForce}`);
   log.debug("creating resource(s)", ["resources", resources.length]);
   const create = getCreateAction(objects, settings, log);
-  await runInBatches(resources, create);
+  await runInBatches(resources, async (resource) => {
+    // A sibling in this batch can fail. Save each successful creation before waiting.
+    if (await create(resource) === "created") onCreated?.({ ...resource });
+  });
 }
 
 /** Rejects settings that contradict each other. */
@@ -126,12 +137,12 @@ async function updateEach(
 
   for (const resource of settings.rollbackResources ?? originals) {
     if (targets.some((target) => isSameResource(target, resource))) continue;
-    if (await removeOldResource(objects, resource, problems, log, settings.rollbackResources !== undefined)) result.deleted.push(resource);
+    if (await removeOldResource(objects, resource, problems, log, settings)) result.deleted.push(resource);
   }
   if (problems.length > 0) throw joinErrors(problems, " && ");
 }
 
-async function removeOldResource(objects: KubernetesObjects, resource: KubernetesResource, problems: Error[], log: HelmLog, requireUid: boolean): Promise<boolean> {
+async function removeOldResource(objects: KubernetesObjects, resource: KubernetesResource, problems: Error[], log: HelmLog, settings: UpdateSettings): Promise<boolean> {
   const place = describe(resource);
   log.debug("deleting resource", ...place);
   const live = { ...resource };
@@ -146,8 +157,13 @@ async function removeOldResource(objects: KubernetesObjects, resource: Kubernete
     log.debug("skipping delete due to annotation", ...place, ["annotation", resourcePolicy], ["value", "keep"]);
     return false;
   }
+  if (!settings.canDelete?.(live.object)) {
+    log.warn("skipping delete of resource not owned by this release", ...place);
+    return false;
+  }
   try {
-    await objects.delete(resource, "Background", { requireUid });
+    // Automatic rollback must keep the UID captured before cleanup, even if the name was reused.
+    await objects.delete(settings.rollbackResources === undefined ? live : resource, "Background", { requireUid: true });
     return true;
   } catch (error) {
     objects.signal?.throwIfAborted();

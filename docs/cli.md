@@ -125,7 +125,9 @@ release revision in the selected Helm storage backend. Use `--dry-run=client` fo
 cluster-free preview or `--dry-run=server` to check rendered resources against the
 selected Kubernetes cluster. `--create-namespace` creates the target namespace when
 needed, and `--labels` adds release metadata labels. `--rollback-on-failure` uninstalls
-the release if installation fails and defaults waiting to the watcher strategy. Use
+the release if installation fails and defaults waiting to the watcher strategy. It
+removes only newly created chart objects. Updates to existing objects remain in place,
+including changes made with `--take-ownership`. Use
 `--wait` to enable resource readiness checks. Its strategies are `watcher`, `legacy`,
 and `hookOnly`, with `watcher` selected when the flag is present. `legacy` provides
 periodic polling, while `hookOnly` focuses waiting on hook completion. `--force-replace`
@@ -167,7 +169,9 @@ release revisions.
 
 `rollback` creates a new revision from a stored release revision, runs rollback hooks,
 and applies the selected manifest. Give a revision number to select it directly, or omit
-the number to use the immediately previous stored revision.
+the number to use the immediately previous stored revision. With `--cleanup-on-fail`,
+new chart objects are removed if applying changes, waiting for readiness, or running
+a post-rollback hook fails.
 
 `get all` prints release details, supplied and computed values, hooks, the generated
 manifest, and chart notes. Use `--template` to render selected release fields.

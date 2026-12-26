@@ -4,7 +4,7 @@ import { quoteGoString } from "./go-quote.js";
 import { formatGoLocalTime } from "./go-timestamp.js";
 import type { HelmLogAttribute } from "./helm-log.js";
 import { deleteResources } from "./kubernetes-apply.js";
-import type { KubernetesResource } from "./kubernetes-resources.js";
+import { getPath, type KubernetesResource } from "./kubernetes-resources.js";
 import { createWaiter } from "./kubernetes-wait.js";
 import { sortByKind, sortManifests, splitManifests, uninstallRank, type RenderedManifest } from "./manifests.js";
 import { runHooks } from "./release-hooks.js";
@@ -55,7 +55,12 @@ interface UninstallResult {
   readonly notes?: string;
 }
 
-export async function uninstall(session: ReleaseSession, options: UninstallReleaseOptions): Promise<UninstallResult> {
+interface FailedInstall {
+  readonly revision: number;
+  readonly created: readonly KubernetesResource[];
+}
+
+export async function uninstall(session: ReleaseSession, options: UninstallReleaseOptions, failedInstall?: FailedInstall): Promise<UninstallResult> {
   const { releaseName: name, ignoreNotFound = false } = options;
   await session.checkReachable();
   if (options.dryRun) return previewUninstall(session, options);
@@ -70,7 +75,10 @@ export async function uninstall(session: ReleaseSession, options: UninstallRelea
     throw new Error(`uninstall: Release not loaded: ${name}: ${errorMessage(error)}`, { cause: error });
   }
   const release: ActiveRelease = { ...history.at(-1) as HelmStoredRelease };
-  if (release.status !== "uninstalled") return deleteRelease(session, release, history, options);
+  if (failedInstall && (release.revision !== failedInstall.revision || release.status !== "pending-install")) {
+    throw new Error(`cannot clean up install of ${name} revision ${failedInstall.revision}: the release has changed`);
+  }
+  if (release.status !== "uninstalled") return deleteRelease(session, release, history, options, failedInstall);
   if (options.keepHistory) throw new Error(`the release named ${quoteGoString(name)} is already deleted`);
   await deleteHistory(session, history);
   return { release };
@@ -81,6 +89,7 @@ async function deleteRelease(
   release: ActiveRelease,
   history: readonly HelmStoredRelease[],
   options: UninstallReleaseOptions,
+  failedInstall?: FailedInstall,
 ): Promise<UninstallResult> {
   const { log, objects, records } = session;
   const { name } = release;
@@ -94,7 +103,7 @@ async function deleteRelease(
   else await runHooks(session, release, "pre-delete", settings);
   await updateRecord(session, release);
 
-  const { deleted, notes } = await deleteObjects(session, release, options.cascade);
+  const { deleted, notes } = await deleteObjects(session, release, options.cascade, failedInstall);
   const problems: unknown[] = [];
   const attempt = async (action: () => Promise<void>): Promise<void> => {
     try {
@@ -146,12 +155,14 @@ async function deleteObjects(
   session: ReleaseSession,
   release: HelmStoredRelease,
   cascade: keyof typeof propagationPolicies = "background",
+  failedInstall?: FailedInstall,
 ): Promise<{ readonly deleted: readonly KubernetesResource[]; readonly notes: string }> {
   const { log, objects } = session;
   const { name } = release;
   const fail = (problem: string, cause?: unknown): Error => {
     log.debug("uninstall: Failed to delete release", ["error", `[${problem}]`]);
-    return new Error(`failed to delete release: ${name}`, { cause });
+    const detail = failedInstall === undefined ? "" : `: ${problem}`;
+    return new Error(`failed to delete release: ${name}${detail}`, { cause });
   };
   let kept: readonly RenderedManifest[];
   let ownership: ResourceOwnership;
@@ -164,13 +175,19 @@ async function deleteObjects(
     throw fail(errorMessage(error), error);
   }
 
-  const { owned, foreign, unknown } = ownership;
+  const { foreign, unknown } = ownership;
+  // Keep manifest policy and deletion order, but never replace a creation UID with a later GET.
+  let owned = ownership.owned;
+  if (failedInstall) {
+    const created = new Map(failedInstall.created.map((resource) => [getPath(resource), resource]));
+    owned = owned.flatMap((resource) => created.get(getPath(resource)) ?? []);
+  }
   for (const resource of foreign) log.warn("skipping delete of resource not owned by this release", ...describe(resource), ["release", name]);
   for (const { resource, problem } of unknown) {
     log.warn("skipping delete of resource because ownership could not be verified", ...describe(resource), ["release", name], ["error", problem]);
   }
   for (const resource of owned) log.debug("deleting resource owned by this release", ...describe(resource), ["release", name]);
-  const problems = owned.length === 0 ? [] : await deleteResources(objects, owned, propagationPolicies[cascade], log);
+  const problems = owned.length === 0 ? [] : await deleteResources(objects, owned, propagationPolicies[cascade], log, { requireUid: true });
   if (problems.length > 0) throw fail(problems.map(errorMessage).join(" "), problems[0]);
   return {
     deleted: owned,

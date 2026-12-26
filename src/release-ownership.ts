@@ -72,13 +72,18 @@ export async function checkOwnership(objects: KubernetesObjects, resources: read
   for (const resource of resources) {
     try {
       const live = await objects.get(resource);
-      (findOwnershipProblem(live, owner) === undefined ? owned : foreign).push(resource);
+      if (isOwnedBy(live, owner)) owned.push({ ...resource, object: live });
+      else foreign.push(resource);
     } catch (error) {
       objects.signal?.throwIfAborted();
       if (!isNotFound(error)) unknown.push({ resource, problem: errorMessage(error) });
     }
   }
   return { owned, foreign, unknown };
+}
+
+export function isOwnedBy(object: KubernetesObject, owner: ReleaseOwner): boolean {
+  return findOwnershipProblem(object, owner) === undefined;
 }
 
 function findOwnershipProblem(object: KubernetesObject, { name, namespace }: ReleaseOwner): string | undefined {

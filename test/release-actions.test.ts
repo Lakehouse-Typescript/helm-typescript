@@ -244,6 +244,107 @@ test("a cancelled installation is undone if wanted", async () => {
   }, { getStatus: getJobStatus, onRequest: ({ method, path: url }) => { if (method === "PATCH" && url.includes("/jobs/")) setTimeout(() => controller.abort(new Error("enough")), 50); } });
 });
 
+const refuseBlocked: NonNullable<FakeClusterOptions["refuse"]> = ({ method, path, body }) => {
+  if ((method === "PATCH" && path.endsWith("/blocked")) || (method === "POST" && (body as FakeObject).metadata.name === "blocked")) {
+    return { code: 403, reason: "Forbidden", message: "blocked by policy" };
+  }
+  return undefined;
+};
+
+test("a failed install keeps adopted objects and removes only confirmed creations", async () => {
+  const chart = createTestChart({ "a.yaml": configMap("one"), "b.yaml": configMap("added"), "c.yaml": configMap("blocked") });
+  for (const serverSideApply of [false, true]) {
+    await withCluster(async ({ cluster, kubeConfig, storage, listRevisions }) => {
+      const uid = cluster.getObject("ConfigMap", "default", "one")?.metadata.uid;
+      const options = { ...target, kubeConfig, serverSideApply, takeOwnership: true, rollbackOnFailure: true };
+      await assert.rejects(installChart(chart, options, storage), /blocked by policy/u);
+      assert.equal(cluster.getObject("ConfigMap", "default", "one")?.metadata.uid, uid);
+      assert.equal(cluster.getObject("ConfigMap", "default", "added"), undefined);
+      assert.deepEqual(await listRevisions(), []);
+      const deletes = cluster.requests.filter(({ method }) => method === "DELETE");
+      assert.deepEqual(deletes.map(({ path }) => path), ["/api/v1/namespaces/default/configmaps/added"]);
+      assert.ok((deletes[0]?.body as { preconditions?: { uid?: string } }).preconditions?.uid);
+    }, {
+      objects: [{ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "one", namespace: "default" } }],
+      refuse: refuseBlocked,
+    });
+  }
+});
+
+test("partial install batches preserve another writer's object and the keep policy", async () => {
+  const chart = createTestChart({
+    "a.yaml": configMap("added"), "b.yaml": configMap("race"), "c.yaml": configMap("blocked"),
+    "d.yaml": configMap("kept", "  annotations: {helm.sh/resource-policy: keep}\n"),
+  });
+  for (const serverSideApply of [false, true]) {
+    let reads = 0;
+    await withCluster(async ({ cluster, kubeConfig, storage }) => {
+      const uid = cluster.getObject("ConfigMap", "default", "race")?.metadata.uid;
+      const options = { ...target, kubeConfig, serverSideApply, rollbackOnFailure: true, onWarning: () => {} };
+      await assert.rejects(installChart(chart, options, storage), serverSideApply ? /blocked by policy/u : /already exists/u);
+      assert.equal(cluster.getObject("ConfigMap", "default", "race")?.metadata.uid, uid);
+      assert.ok(cluster.getObject("ConfigMap", "default", "kept"));
+      assert.equal(cluster.getObject("ConfigMap", "default", "added"), undefined);
+      assert.deepEqual(cluster.requests.filter(({ method }) => method === "DELETE").map(({ path }) => path), ["/api/v1/namespaces/default/configmaps/added"]);
+    }, {
+      objects: [{ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "race", namespace: "default" } }],
+      refuse: (request) => {
+        if (request.method === "GET" && request.path.endsWith("/race") && ++reads === 1) return { code: 404, reason: "NotFound", message: "not found" };
+        return refuseBlocked(request);
+      },
+    });
+  }
+});
+
+test("install cleanup uses the creation UID even when a replacement has the same owner", async () => {
+  const chart = createTestChart({ "a.yaml": configMap("one"), "b.yaml": configMap("blocked") });
+  let reads = 0;
+  let replace = (): void => {};
+  await withCluster(async ({ cluster, kubeConfig, storage }) => {
+    replace = () => cluster.changeObject("ConfigMap", "default", "one", (object) => { object.metadata.uid = "replacement"; });
+    await assert.rejects(installChart(chart, { ...target, kubeConfig, rollbackOnFailure: true }, storage), ({ cause }: HelmOperationError) =>
+      cause instanceof ReleaseCleanupError && /blocked by policy.*UID precondition failed/u.test(cause.message));
+    assert.equal(cluster.getObject("ConfigMap", "default", "one")?.metadata.uid, "replacement");
+  }, {
+    refuse: refuseBlocked,
+    onRequest: ({ method, path }) => { if (method === "GET" && path.endsWith("/one") && ++reads === 2) replace(); },
+  });
+});
+
+test("install cleanup cannot uninstall a newer release revision", async () => {
+  await withCluster(async ({ cluster, kubeConfig, storage, listRevisions }) => {
+    const concurrent: WritableReleaseStorage = {
+      list: (options) => storage.list(options),
+      async create(release, options) {
+        await storage.create(release, options);
+        await storage.create({ ...release, revision: release.revision + 1, status: "deployed" }, options);
+      },
+      update: (release, options) => storage.update(release, options),
+      delete: (name, revision, options) => storage.delete(name, revision, options),
+    };
+    const chart = createTestChart({ "a.yaml": configMap("one"), "b.yaml": configMap("blocked") });
+    await assert.rejects(installChart(chart, { ...target, kubeConfig, rollbackOnFailure: true }, concurrent), /blocked by policy.*release has changed/u);
+    assert.match((await listRevisions()).at(-1) ?? "", /^2 deployed:/u);
+    assert.ok(cluster.getObject("ConfigMap", "default", "one"));
+    assert.ok(!cluster.requests.some(({ method }) => method === "DELETE"));
+  }, { refuse: refuseBlocked });
+});
+
+test("install cleanup refuses a creation response without a UID", async () => {
+  await withCluster(async ({ cluster, kubeConfig, storage }) => {
+    const chart = createTestChart({ "a.yaml": configMap("one"), "b.yaml": configMap("blocked") });
+    await assert.rejects(installChart(chart, { ...target, kubeConfig, rollbackOnFailure: true }, storage), /blocked by policy.*without a UID/u);
+    assert.ok(cluster.getObject("ConfigMap", "default", "one"));
+    assert.ok(!cluster.requests.some(({ method }) => method === "DELETE"));
+  }, {
+    refuse: refuseBlocked,
+    getStatus: ({ metadata }) => {
+      if (metadata.name === "one") delete metadata.uid;
+      return undefined;
+    },
+  });
+});
+
 test("upgrade cleanup and automatic rollback skip rejected creates and other writers' objects", async () => {
   const chart = createTestChart({ "a.yaml": configMap("added"), "b.yaml": configMap("race"), "c.yaml": configMap("blocked") });
   for (const serverSideApply of [false, true]) for (const [cleanupOnFail, rollbackOnFailure] of [[true, false], [false, true], [true, true]] as const) {
@@ -334,6 +435,41 @@ test("cleanup reports a missing creation UID without issuing a delete by name", 
   });
 });
 
+test("rollback cleanup covers failed hooks, failed readiness and cancellation after creation", async () => {
+  for (const failure of ["hook", "readiness", "cancel", "no cleanup"]) {
+    const controller = new AbortController();
+    const chart = createTestChart({
+      "one.yaml": configMap("one"), "added.yaml": configMap("added"),
+      "failure.yaml": failure === "readiness" ? "apiVersion: batch/v1\nkind: Job\nmetadata: {name: fail}\nspec: {}\n"
+        : hook(failure === "cancel" ? "stuck" : "fail", "post-rollback"),
+    });
+    await withCluster(async ({ cluster, kubeConfig, storage, listRevisions }) => {
+      const options = { ...target, kubeConfig };
+      await installChart(chart, options, storage);
+      await upgradeRelease(simple, options, storage);
+      const start = cluster.requests.length;
+      const rollback = rollbackRelease({
+        ...options, wait: true, waitForJobs: true, timeoutMs: 5000, cleanupOnFail: failure !== "no cleanup", signal: controller.signal,
+      }, storage);
+      await assert.rejects(rollback, failure === "cancel" ? /cancel rollback/u : /Job\/default\/fail not ready/u);
+      assert.match((await listRevisions()).at(-1) ?? "", /^3 failed:/u);
+      assert.ok(cluster.getObject("ConfigMap", "default", "one"));
+      assert.equal(cluster.getObject("ConfigMap", "default", "added") !== undefined, failure === "no cleanup");
+      if (failure === "readiness") assert.equal(cluster.getObject("Job", "default", "fail"), undefined);
+      const deletes = cluster.requests.slice(start).filter(({ method, path }) => method === "DELETE" && path.includes("/configmaps/"));
+      assert.equal(deletes.length, failure === "no cleanup" ? 0 : 1);
+      for (const { body } of deletes) assert.ok((body as { preconditions?: { uid?: string } }).preconditions?.uid);
+    }, {
+      getStatus: getJobStatus,
+      onRequest: ({ path, query }) => {
+        if (failure === "cancel" && path.endsWith("/jobs") && query.fieldSelector === "metadata.name=stuck" && query.watch === "true") {
+          controller.abort(new Error("cancel rollback"));
+        }
+      },
+    });
+  }
+});
+
 test("a rollback whose hooks fail is recorded as failed", async () => {
   await withCluster(async ({ kubeConfig, storage, listRevisions }) => {
     const options = { ...target, kubeConfig };
@@ -345,6 +481,53 @@ test("a rollback whose hooks fail is recorded as failed", async () => {
     assert.deepEqual((await listRevisions()).map((line) => line.split(":")[0]), ["1 superseded", "2 deployed", "3 failed"]);
     assert.equal((await upgradeRelease(chart, options, storage)).release.revision, 4);
   }, { getStatus: getJobStatus });
+});
+
+test("uninstall, upgrade and rollback cannot delete a replacement after the final read", async () => {
+  for (const action of ["uninstall", "upgrade", "rollback"]) {
+    let replace = (): void => {};
+    await withCluster(async ({ cluster, kubeConfig, storage, listRevisions }) => {
+      const options = { ...target, kubeConfig, onWarning: () => {} };
+      const pair = createTestChart({ "one.yaml": configMap("one"), "two.yaml": configMap("two") });
+      await installChart(action === "rollback" ? simple : pair, options, storage);
+      if (action === "rollback") await upgradeRelease(pair, options, storage);
+      const uid = cluster.getObject("ConfigMap", "default", "two")?.metadata.uid;
+      replace = () => cluster.changeObject("ConfigMap", "default", "two", (object) => { object.metadata.uid = "replacement"; });
+      const result = action === "uninstall" ? uninstallRelease({ ...options, cascade: "orphan" }, storage)
+        : action === "upgrade" ? upgradeRelease(simple, options, storage) : rollbackRelease(options, storage);
+      await assert.rejects(result, action === "uninstall" ? /failed to delete release/u : /UID precondition failed/u);
+      assert.equal(cluster.getObject("ConfigMap", "default", "two")?.metadata.uid, "replacement");
+      const deletes = cluster.requests.filter(({ method, path }) => method === "DELETE" && path.endsWith("/two"));
+      assert.deepEqual(deletes.map(({ body }) => body), [{ preconditions: { uid }, propagationPolicy: action === "uninstall" ? "Orphan" : "Background" }]);
+      assert.match((await listRevisions()).at(-1) ?? "", action === "uninstall" ? /uninstalling/u : /failed/u);
+    }, { onRequest: ({ method, path }) => { if (method === "DELETE" && path.endsWith("/two")) replace(); } });
+  }
+});
+
+test("an upgrade leaves objects that another release now owns", async () => {
+  await withCluster(async ({ cluster, kubeConfig, storage }) => {
+    const warnings: string[] = [];
+    const options = { ...target, kubeConfig, onWarning: (line: string) => warnings.push(line) };
+    await installChart(createTestChart({ "one.yaml": configMap("one"), "two.yaml": configMap("two") }), options, storage);
+    cluster.changeObject("ConfigMap", "default", "two", ({ metadata }) => {
+      metadata.annotations = { ...metadata.annotations, "meta.helm.sh/release-name": "other" };
+    });
+    await upgradeRelease(simple, options, storage);
+    assert.ok(cluster.getObject("ConfigMap", "default", "two"));
+    assert.ok(!cluster.requests.some(({ method }) => method === "DELETE"));
+    assert.match(warnings.join(""), /not owned by this release.*name=two/u);
+  });
+});
+
+test("uninstall refuses to delete an owned object with no live UID", async () => {
+  await withCluster(async ({ cluster, kubeConfig, storage }) => {
+    const options = { ...target, kubeConfig };
+    await installChart(simple, options, storage);
+    cluster.changeObject("ConfigMap", "default", "one", ({ metadata }) => { delete metadata.uid; });
+    await assert.rejects(uninstallRelease(options, storage), /failed to delete release/u);
+    assert.ok(cluster.getObject("ConfigMap", "default", "one"));
+    assert.ok(!cluster.requests.some(({ method }) => method === "DELETE"));
+  });
 });
 
 test("the record of a release stays until its objects are gone", async () => {
