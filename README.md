@@ -8,13 +8,15 @@ Helm TypeScript brings Helm v4.3.3 chart workflows to a TypeScript SDK and comma
 
 ## Quick start
 
+The installed command is `helm`. Its aliases are `helm-ts` and `helm-typescript`.
+
 Use Node.js 22.19 or later. Install the package and render a new chart locally.
 
 ```sh
 npm install helm-typescript
-npx helm-typescript create ./my-chart
-npx helm-typescript lint ./my-chart
-npx helm-typescript template preview ./my-chart
+npx helm create ./my-chart
+npx helm lint ./my-chart
+npx helm template preview ./my-chart
 ```
 
 The commands create a chart directory, check its contents, and print the

@@ -16,6 +16,8 @@
     "node": ">=22.19.0"
   },
   "bin": {
+    "helm": "dist/src/cli.js",
+    "helm-ts": "dist/src/cli.js",
     "helm-typescript": "dist/src/cli.js"
   },
   "exports": {

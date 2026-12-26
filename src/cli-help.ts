@@ -85,7 +85,7 @@ Flags:
       --colour string                   use colored output (never, auto, always) (default ${JSON.stringify(colorMode)})
       --content-cache string            path to the directory containing cached content (e.g. charts) (default ${JSON.stringify(environment.HELM_CONTENT_CACHE)})
       --debug                           enable verbose output
-${listsHelpFlag ? "  -h, --help                            help for helm\n" : ""}      --kube-apiserver string           the address and the port for the Kubernetes API server
+${listsHelpFlag ? "  -h, --help                            show this help\n      --version                         print the version\n" : ""}      --kube-apiserver string           the address and the port for the Kubernetes API server
       --kube-as-group stringArray       group to impersonate for the operation, this flag can be repeated to specify multiple groups.
       --kube-as-user string             username to impersonate for the operation
       --kube-ca-file string             the certificate authority file for the Kubernetes API server connection

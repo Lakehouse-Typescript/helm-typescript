@@ -6,29 +6,29 @@ On this page
 - [Manage releases](#manage-releases)
 - [Repositories and packages](#repositories-and-packages)
 
-Examples assume `helm-typescript` is on your PATH. Prefix commands with `npx` when using
+Examples assume `helm` is on your PATH. Prefix commands with `npx` when using
 a local installation.
 
 ## Create and render
 
 ```sh
-helm-typescript env
-helm-typescript create ./my-chart
-helm-typescript template preview ./my-chart \
+helm env
+helm create ./my-chart
+helm template preview ./my-chart \
   --namespace preview \
   --values ./preview-values.yaml \
   --set image.tag=preview
-helm-typescript lint ./my-chart
-helm-typescript show chart ./my-chart
-helm-typescript show values ./my-chart
-helm-typescript show values ./my-chart --jsonpath='{.image.repository}'
-helm-typescript show readme ./my-chart
-helm-typescript show crds ./my-chart
-helm-typescript show all ./my-chart
+helm lint ./my-chart
+helm show chart ./my-chart
+helm show values ./my-chart
+helm show values ./my-chart --jsonpath='{.image.repository}'
+helm show readme ./my-chart
+helm show crds ./my-chart
+helm show all ./my-chart
 ```
 
 `env` prints Helm-compatible environment settings in alphabetical order. Pass a setting
-name to print only that value, such as `helm-typescript env HELM_REPOSITORY_CACHE`.
+name to print only that value, such as `helm env HELM_REPOSITORY_CACHE`.
 
 `template` renders chart directories, archives, repository references, HTTP(S) URLs, and
 OCI references. Use `--repo` and `--version` to select a chart source, and `--verify`
@@ -65,25 +65,25 @@ Kubernetes JSONPath.
 ## Manage releases
 
 ```sh
-helm-typescript install preview ./my-chart \
+helm install preview ./my-chart \
   --namespace preview \
   --values ./preview-values.yaml \
   --set image.tag=preview
-helm-typescript upgrade preview ./my-chart \
+helm upgrade preview ./my-chart \
   --namespace preview \
   --reuse-values \
   --set image.tag=stable
-helm-typescript test preview --logs
-helm-typescript uninstall preview --keep-history
-helm-typescript rollback preview
-helm-typescript history my-release --output table
-helm-typescript status my-release --output table
-helm-typescript get all my-release
-helm-typescript get values my-release --all
-helm-typescript get manifest my-release
-helm-typescript get notes my-release
-helm-typescript get hooks my-release
-helm-typescript get metadata my-release --output yaml
+helm test preview --logs
+helm uninstall preview --keep-history
+helm rollback preview
+helm history my-release --output table
+helm status my-release --output table
+helm get all my-release
+helm get values my-release --all
+helm get manifest my-release
+helm get notes my-release
+helm get hooks my-release
+helm get metadata my-release --output yaml
 ```
 
 `list` (also available as `ls`) lists releases from the selected Helm storage driver.
@@ -93,8 +93,8 @@ JSON, or YAML output. PostgreSQL storage is selected with `HELM_DRIVER=sql` and 
 `HELM_DRIVER_SQL_CONNECTION_STRING` for the database connection.
 
 Helm global options can appear before or after a command. For example, run
-`helm-typescript --namespace preview --kubeconfig ~/.kube/config list` or
-`helm-typescript list --namespace preview --kubeconfig ~/.kube/config` to select the
+`helm --namespace preview --kubeconfig ~/.kube/config list` or
+`helm list --namespace preview --kubeconfig ~/.kube/config` to select the
 namespace and Kubernetes configuration for the invocation. Global options also include
 context, API server, token, impersonation, TLS, registry, repository, content-cache,
 color, debug, query-rate, and burst settings. `--qps` and `--burst-limit` apply to
@@ -184,15 +184,15 @@ select a specific revision.
 ## Repositories and packages
 
 ```sh
-helm-typescript package ./my-chart --destination ./dist
-helm-typescript dependency list ./my-chart
-helm-typescript repo add stable https://charts.helm.sh/stable
-helm-typescript repo update
-helm-typescript search repo nginx
-helm-typescript search hub nginx
-helm-typescript pull stable/nginx
-helm-typescript push ./dist/my-chart-1.2.3.tgz oci://registry.example.com/charts
-helm-typescript verify ./dist/nginx-1.2.3.tgz --keyring ./trusted-keys.gpg
+helm package ./my-chart --destination ./dist
+helm dependency list ./my-chart
+helm repo add stable https://charts.helm.sh/stable
+helm repo update
+helm search repo nginx
+helm search hub nginx
+helm pull stable/nginx
+helm push ./dist/my-chart-1.2.3.tgz oci://registry.example.com/charts
+helm verify ./dist/nginx-1.2.3.tgz --keyring ./trusted-keys.gpg
 ```
 
 `package` creates versioned `.tgz` chart archives. Use `--version`, `--app-version`, and

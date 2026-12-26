@@ -1,6 +1,6 @@
 # Differences from Helm
 
-helm-typescript follows Helm 4.3.3: the same output, the same requests to a cluster and
+helm follows Helm 4.3.3: the same output, the same requests to a cluster and
 the same error texts. The tests compare it with recordings of the real Helm. This page
 lists where it differs on purpose.
 

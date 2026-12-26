@@ -24,17 +24,17 @@ test("generates completion scripts for the supported shells", () => {
   const powershell = generateCompletionScript("powershell");
   const zsh = generateCompletionScript("zsh");
   assert.match(bash, /requestComp=.* __complete /u);
-  assert.match(bash, /complete -o default -F __start_helm helm-typescript/u);
-  assert.doesNotMatch(bash, /__start_helm helm(?:\s|$)/u);
+  assert.match(bash, /complete -o default -F __start_helm helm/u);
+  assert.doesNotMatch(bash, /__start_helm helm-typescript(?:\s|$)/u);
   assert.match(fish, /commandline -opc/u);
-  assert.match(fish, /set -l __helm_command helm-typescript/u);
+  assert.match(fish, /set -l __helm_command helm/u);
   assert.match(fish, /complete -c "\$__helm_command" -e/u);
   assert.doesNotMatch(fish, /complete -c helm(?:\s|$)/u);
-  assert.match(powershell, /Register-ArgumentCompleter -CommandName 'helm-typescript'/u);
-  assert.doesNotMatch(powershell, /Register-ArgumentCompleter -CommandName 'helm'/u);
-  assert.match(zsh, /#compdef helm-typescript/u);
-  assert.match(zsh, /compdef _helm helm-typescript/u);
-  assert.doesNotMatch(zsh, /compdef _helm helm(?:\s|$)/u);
+  assert.match(powershell, /Register-ArgumentCompleter -CommandName 'helm'/u);
+  assert.doesNotMatch(powershell, /Register-ArgumentCompleter -CommandName 'helm-typescript'/u);
+  assert.match(zsh, /#compdef helm/u);
+  assert.match(zsh, /compdef _helm helm/u);
+  assert.doesNotMatch(zsh, /compdef _helm helm-typescript(?:\s|$)/u);
   assert.match(generateCompletionScript("bash", "helm-typescript", true), /__completeNoDesc/u);
   assert.match(generateCompletionScript("fish", "helm-typescript", true), /__completeNoDesc/u);
   assert.match(generateCompletionScript("powershell", "helm-typescript", true), /__completeNoDesc/u);
@@ -48,17 +48,17 @@ test("generates completion scripts for the supported shells", () => {
   assert.match(aliasZsh, /compdef _helm helm\n/u);
 });
 
-test("completion scripts register a symlink invocation as an alias", async () => {
+test("completion scripts use the invoked command", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-completion-alias-"));
   try {
-    const alias = path.join(directory, "helm");
+    const alias = path.join(directory, "helm-ts");
     await symlink(cliPath, alias);
     const bash = execFileSync(process.execPath, [alias, "completion", "bash"], { encoding: "utf8" });
     const zsh = execFileSync(process.execPath, [alias, "completion", "zsh"], { encoding: "utf8" });
-    assert.match(bash, /complete -o default -F __start_helm helm-typescript/u);
-    assert.match(bash, /complete -o default -F __start_helm helm\n/u);
-    assert.match(zsh, /compdef _helm helm-typescript/u);
-    assert.match(zsh, /compdef _helm helm\n/u);
+    assert.match(bash, /complete -o default -F __start_helm helm-ts/u);
+    assert.doesNotMatch(bash, /complete -o default -F __start_helm helm\n/u);
+    assert.match(zsh, /compdef _helm helm-ts/u);
+    assert.doesNotMatch(zsh, /compdef _helm helm\n/u);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

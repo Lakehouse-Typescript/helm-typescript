@@ -11,7 +11,7 @@ const quoteCommand: Readonly<Record<CompletionShell, (name: string) => string>> 
 };
 
 /** Creates the script that a shell loads to complete the command. An alias is another name that the script also completes. */
-export function generateCompletionScript(shell: CompletionShell, binary = "helm-typescript", noDescriptions = false, alias?: string): string {
+export function generateCompletionScript(shell: CompletionShell, binary = "helm", noDescriptions = false, alias?: string): string {
   const commandName = path.basename(binary);
   const template = readFileSync(new URL(`./completion-scripts/${shell}.txt`, import.meta.url), "utf8");
   let script = template.replaceAll("__HELM_BINARY__", quoteCommand[shell](commandName));

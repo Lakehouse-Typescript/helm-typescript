@@ -85,7 +85,7 @@ async function printCompletionScript(
   const invokedPath = configuredName === undefined ? process.argv[1] : undefined;
   // A command that runs the script file directly has no name of its own to complete.
   const isScriptFile = invokedPath === undefined || /\.[cm]?[jt]sx?$/iu.test(path.basename(invokedPath));
-  printOutput(generateCompletionScript(shell, configuredName ?? "helm-typescript", noDescriptions, isScriptFile ? undefined : invokedPath));
+  printOutput(generateCompletionScript(shell, configuredName ?? (isScriptFile ? "helm" : invokedPath), noDescriptions));
 }
 
 function parseDocumentationFormat(type: string): HelmDocumentationFormat {

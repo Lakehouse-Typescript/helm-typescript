@@ -120,18 +120,24 @@ async function runHelpCommand(arguments_: readonly string[]): Promise<void> {
   const { loadPluginCommands } = await import("./cli-plugins.js");
   const plugins = await loadPluginCommands();
   const plugin = plugins.find((candidate) => candidate.name === positionals[0]);
-  if (plugin !== undefined) printOutput(pluginHelpText(plugin));
+  if (plugin !== undefined) printOutput(invokedHelp(pluginHelpText(plugin)));
   else printWarning(`Unknown help topic [${positionals.map(quoteWithBackquotes).join(" ")}]\n${rootUsageText(plugins, { listsHelpFlag: false })}`);
+}
+
+function invokedHelp(text: string): string {
+  const name = process.argv[1]?.split(/[\\/]/).pop();
+  if (name !== "helm-ts" && name !== "helm-typescript") return text;
+  return text.replace(/(^[ \t]*(?:- )?|['"`])helm(?= )/gm, "$1" + name);
 }
 
 async function printRootHelp(): Promise<void> {
   const [{ rootHelpText }, { loadPluginCommands }] = await Promise.all([import("./cli-help.js"), import("./cli-plugins.js")]);
-  printOutput(rootHelpText(await loadPluginCommands()));
+  printOutput(invokedHelp(rootHelpText(await loadPluginCommands())));
 }
 
 async function printCommandHelp(path: CommandPath | "help"): Promise<void> {
   const { readCommandHelp } = await import("./command-help-snapshots.js");
-  printOutput(readCommandHelp(path));
+  printOutput(invokedHelp(readCommandHelp(path)));
 }
 
 /** Makes the global flags visible to the library, and to plugins, as environment variables. */
