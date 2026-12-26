@@ -103,7 +103,15 @@ test("tells why a cluster can't be reached", async () => {
     }
   });
   await assert.rejects(checkKubernetesClusterReachability({ kubeApiServer: "https://127.0.0.1:1" }), { message: 'kubernetes cluster unreachable: Get "https://127.0.0.1:1/version": dial tcp 127.0.0.1:1: connect: connection refused' });
-  await assert.rejects(checkKubernetesClusterReachability({ kubeApiServer: "https://no-such-host.invalid:443" }), /unreachable: Get "https:\/\/no-such-host\.invalid:443\/version": dial tcp: lookup no-such-host\.invalid.*: (?:no such host|temporary failure in name resolution)$/u);
+  // A proxy can return an HTTP error instead of letting the client observe a DNS failure.
+  const previous = process.env.no_proxy;
+  try {
+    process.env.no_proxy = "no-such-host.invalid";
+    await assert.rejects(checkKubernetesClusterReachability({ kubeApiServer: "https://no-such-host.invalid:443" }), /unreachable: Get "https:\/\/no-such-host\.invalid:443\/version": dial tcp: lookup no-such-host\.invalid.*: (?:no such host|temporary failure in name resolution)$/u);
+  } finally {
+    if (previous === undefined) delete process.env.no_proxy;
+    else process.env.no_proxy = previous;
+  }
 });
 
 test("sends queries, bodies and exact numbers", async () => {

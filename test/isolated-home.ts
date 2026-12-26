@@ -7,6 +7,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// Only the storage integration test needs this setting. Keep it out of child processes.
+export const testPostgresConnectionString = process.env.HELM_TEST_POSTGRES_CONNECTION_STRING;
+
 for (const name of Object.keys(process.env)) {
   if (name.startsWith("HELM_") || name.startsWith("KUBERNETES_")) delete process.env[name];
 }

@@ -62,6 +62,10 @@ The tests compare helm-typescript with recordings of Helm 4.3.3.
 [test/fixtures/helm-v4.3.3](test/fixtures/helm-v4.3.3/README.md) describes them and how to
 record them again.
 
+To include the PostgreSQL release storage test, set
+`HELM_TEST_POSTGRES_CONNECTION_STRING` to the URL of a disposable database before
+running `npm test`. The test creates Helm tables and writes sample releases.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE). [LICENSES](LICENSES/README.md) lists the Go projects

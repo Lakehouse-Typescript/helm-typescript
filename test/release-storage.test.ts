@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import test from "node:test";
-import "./isolated-home.js";
+import { testPostgresConnectionString } from "./isolated-home.js";
 import { encodeHelmReleaseRecord, helmReleaseStorageKey, KubernetesReleaseStorage, listHelmReleases, type HelmReleaseStorageRecord } from "../src/release-storage.js";
 import { ClusterSession } from "../src/release-session.js";
 import { createKubeconfig, startFakeCluster, type FakeCluster, type FakeClusterOptions } from "./fake-cluster.js";
@@ -171,9 +171,9 @@ test("SQL release storage reports its Helm connection setting", { skip: Boolean(
   }
 });
 
-test("SQL release storage creates, updates, lists, and deletes releases in PostgreSQL", { skip: !process.env.HELM_TEST_POSTGRES_CONNECTION_STRING }, async () => {
+test("SQL release storage creates, updates, lists, and deletes releases in PostgreSQL", { skip: !testPostgresConnectionString }, async () => {
   const originalConnectionString = process.env.HELM_DRIVER_SQL_CONNECTION_STRING;
-  process.env.HELM_DRIVER_SQL_CONNECTION_STRING = process.env.HELM_TEST_POSTGRES_CONNECTION_STRING;
+  process.env.HELM_DRIVER_SQL_CONNECTION_STRING = testPostgresConnectionString;
   const storage = new KubernetesReleaseStorage("sql");
   const options = { namespace: `helm-typescript-${process.pid}` };
   const name = `test-${randomUUID().slice(0, 8)}`;
