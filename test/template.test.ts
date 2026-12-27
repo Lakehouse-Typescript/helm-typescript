@@ -1198,3 +1198,26 @@ test("matches Helm serializer behavior for cyclic template values", () => {
   engine.add("shared-json-value", '{{- $child := dict "name" "sample" -}}{{- $value := dict "first" $child "second" $child -}}{{ toJson $value }}');
   assert.equal(engine.render("shared-json-value", {}), '{"first":{"name":"sample"},"second":{"name":"sample"}}');
 });
+
+test("sortAlpha sorts large string slices in place and leaves generic lists intact", async () => {
+  const engine = new TemplateEngine();
+  engine.add("strings", '{{ $words := splitList "," .words }}{{ $sorted := sortAlpha $words }}{{ len $sorted }}|{{ first $words }}|{{ last $words }}');
+  const data = { words: "z," + "m,".repeat(150_000) + "a" };
+  assert.equal(engine.render("strings", data), "150002|a|z");
+  assert.equal(await engine.renderAsync("strings", data), "150002|a|z");
+  engine.add("generic", '{{ $items := list "z" "a" }}{{ join "," (sortAlpha $items) }}|{{ join "," $items }}');
+  assert.equal(engine.render("generic", {}), "a,z|z,a");
+});
+
+test("uniq and mustUniq keep the first occurrence of each Go value and type", async () => {
+  const engine = new TemplateEngine();
+  for (const helper of ["uniq", "mustUniq"]) {
+    engine.add(helper, '{{ $n := .nan }}{{ $byte := index "a" 0 }}{{ $items := list 1 (int64 1) 1.0 true "1" 1 (int64 1) 1.0 true "1" $n $n nil nil $byte 97 $byte (dict "a" 1) (dict "a" 1) (list 1) (list 1) }}{{ range ' + helper + ' $items }}{{ typeOf . }}={{ . }}|{{ end }}');
+    const data = { nan: new Number(Number.NaN) };
+    const expected = "int=1|int64=1|float64=1|bool=true|string=1|float64=NaN|float64=NaN|<nil>=<no value>|uint8=97|int=97|map[string]interface {}=map[a:1]|[]interface {}=[1]|";
+    assert.equal(engine.render(helper, data), expected);
+    assert.equal(await engine.renderAsync(helper, data), expected);
+  }
+  engine.add("range", "{{ len (uniq (concat (until 10000) (until 10000))) }}");
+  assert.equal(engine.render("range", {}), "10000");
+});

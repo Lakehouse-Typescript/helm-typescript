@@ -53,11 +53,25 @@ function contains(items: readonly unknown[], wanted: unknown): boolean {
 
 function getUnique(value: unknown): unknown[] {
   const unique: unknown[] = [];
-  const simple = new Set<unknown>();
+  const scalars = new Set<unknown>();
+  const integers = new Map<string, Set<bigint>>();
+  const composite: unknown[] = [];
   for (const item of requireItems(value, "Cannot find uniq on type")) {
-    // Text is compared often enough to be worth a faster way.
-    if (typeof item === "string" ? simple.has(item) : contains(unique, item)) continue;
-    if (typeof item === "string") simple.add(item);
+    if (item instanceof GoInteger) {
+      // An int, a uint8 and a duration can have the same magnitude but distinct Go types.
+      let seen = integers.get(item.type.name);
+      if (!seen) integers.set(item.type.name, seen = new Set());
+      if (seen.has(item.value)) continue;
+      seen.add(item.value);
+    } else if (item !== null && typeof item === "object") {
+      if (contains(composite, item)) continue;
+      composite.push(item);
+    } else if (!Number.isNaN(item)) {
+      // DeepEqual treats nil and missing values alike, and each NaN as distinct.
+      const key = item ?? null;
+      if (scalars.has(key)) continue;
+      scalars.add(key);
+    }
     unique.push(item);
   }
   return unique;
@@ -228,8 +242,9 @@ export const listFunctions: Readonly<Record<string, TemplateFunction>> = {
     return items.length === 0 ? nilOf(listType) : items;
   }),
   sortAlpha: define(["any"], (value) => {
-    const items = isList(value) ? [...toStringList(value)].sort(compareUtf8) : [toText(value)];
-    return typeOf(value)?.name === stringListType.name ? sortInPlace(value as string[], items) : createStringList(items);
+    // Sprig reuses []string, so other references to the same slice see the new order.
+    if (typeOf(value)?.name === stringListType.name) return (value as string[]).sort(compareUtf8);
+    return createStringList(isList(value) ? toStringList(value).toSorted(compareUtf8) : [toText(value)]);
   }),
   dict: defineVariadic([], "any", (...values) => createMap(values)),
   get: define(["map", "string"], (map, key) => Object.hasOwn(map, key) ? map[key] : ""),
@@ -250,12 +265,6 @@ export const listFunctions: Readonly<Record<string, TemplateFunction>> = {
   mergeOverwrite: defineMerge(true, false),
   mustMergeOverwrite: defineMerge(true, true),
 };
-
-/** Go sorts a []string without making a copy, so all who hold the list see the new order. */
-function sortInPlace(list: string[], items: readonly string[]): string[] {
-  list.splice(0, list.length, ...items);
-  return list;
-}
 
 /** Reads the item of a list, map or text for "index", or the zero value of a map for a missing key. */
 export function readItem(value: unknown, index: unknown): unknown {
