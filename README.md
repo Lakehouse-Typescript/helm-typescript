@@ -68,6 +68,13 @@ const chart = await loadChart('./chart');
 for (const [path, text] of await renderChart(chart)) console.log(path, text);
 ```
 
+## Resource cleanup
+
+Use `await using` with `KubernetesReleaseStorage` to call `close()` on scope exit.
+
+Keep the release store in scope for the complete operation. Cleanup releases the storage
+driver after the last request.
+
 ## Development
 
 ```sh
