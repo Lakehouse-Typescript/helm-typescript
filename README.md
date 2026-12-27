@@ -30,6 +30,15 @@ npx helm template preview ./my-chart --set replicaCount=3 --show-only templates/
 Look for `kind: Deployment` and `replicas: 3`. The override applies to this
 render and leaves the chart’s saved values intact.
 
+For repeated renders, store the override in a values file and reuse it
+across lint and template commands. Both commands below use the same settings.
+
+```sh
+printf 'replicaCount: 3\n' > preview.yaml
+npx helm lint ./my-chart -f preview.yaml
+npx helm template preview ./my-chart -f preview.yaml --show-only templates/deployment.yaml
+```
+
 ## Guides
 
 [Guide index](docs/index.md)

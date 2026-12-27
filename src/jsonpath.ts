@@ -530,9 +530,13 @@ function applySelector(values: readonly unknown[], selector: Selector, root: unk
       }
       results.push(...selected);
     } else if (selector.kind === "wildcard") {
-      if (Array.isArray(value)) results.push(...value);
-      else if (isRecord(value)) results.push(...Object.values(value));
-      else if (isJsonPathString(value)) results.push(...(jsonPathStringBytes(value) ?? []));
+      if (Array.isArray(value)) {
+        for (const item of value) results.push(item);
+      } else if (isRecord(value)) {
+        for (const key of Object.keys(value)) results.push(value[key]);
+      } else if (isJsonPathString(value)) {
+        for (const byte of jsonPathStringBytes(value) ?? []) results.push(byte);
+      }
     } else if (selector.kind === "index") {
       if (!Array.isArray(value)) throw new Error(`${typeName(value)} is not array or slice`);
       const index = selector.index < 0 ? value.length + selector.index : selector.index;
@@ -540,7 +544,7 @@ function applySelector(values: readonly unknown[], selector: Selector, root: unk
       results.push(value[index]);
     } else if (selector.kind === "array-wildcard") {
       if (!Array.isArray(value)) throw new Error(`${typeName(value)} is not array or slice`);
-      results.push(...value);
+      for (const item of value) results.push(item);
     } else if (selector.kind === "slice") {
       if (!Array.isArray(value)) throw new Error(`${typeName(value)} is not array or slice`);
       const step = selector.step ?? 1;
