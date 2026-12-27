@@ -92,6 +92,17 @@ To include the PostgreSQL release storage test, set
 `HELM_TEST_POSTGRES_CONNECTION_STRING` to the URL of a disposable database before
 running `npm test`. The test creates Helm tables and writes sample releases.
 
+### Verify a chart cache hit
+
+Compare a chart and its provenance file with the digest layout on disk. The
+fixtures also check that the cache treats an empty or mismatched entry as a
+miss.
+
+```sh
+npm run build
+node --test dist/test/content-cache.test.js
+```
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE). [LICENSES](LICENSES/README.md) lists the Go projects
