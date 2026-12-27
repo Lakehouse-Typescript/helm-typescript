@@ -8,21 +8,21 @@ downloads, and release recovery.
 
 - `pull` and the dependency commands always compare a downloaded chart with the digest in
   the repository index, and cached charts are checked again before use.
-- Repository credentials are not sent to another host, or from HTTPS to plain HTTP after a
-  redirect. `--pass-credentials-all` still sends them to other hosts.
-- Downloads from registries that are larger than `MAX_CHART_BYTES` are refused.
-- Plugins are unpacked and checked in a separate directory before they replace anything.
-  Updates never delete local changes, and links are refused when a plugin is packed.
-- Options that exclude each other are refused before anything is stored or changed.
-- A rollback that fails or is interrupted is recorded as `failed`. Helm leaves it in
-  `pending-rollback`, which blocks the next upgrade.
+- Repository credentials stay on the original host by default. Redirects from HTTPS to
+  plain HTTP drop credentials. `--pass-credentials-all` also sends them to other hosts.
+- Registry downloads accept charts up to `MAX_CHART_BYTES`.
+- Plugin updates preserve local edits and validate the replacement in a separate directory.
+  Pack plugins using regular files and directories. The packer rejects links.
+- The CLI checks mutually exclusive options before writing changes.
+- An interrupted or unsuccessful rollback records `failed`, allowing another upgrade.
+  Upstream Helm retains `pending-rollback`, which blocks upgrades until recovery.
 - `test --filter` keeps the other tests in the stored release while it runs. Helm stores them
   again only at the end.
 - `install --rollback-on-failure` removes only chart objects that Kubernetes confirmed
   this install created with HTTP 201. It checks both current ownership and the original
   UID. An existing object survives even if `--take-ownership` or `--replace` updated it.
-  Cleanup does not undo those updates. It stops if the latest release revision or
-  its pending status has changed.
+  Cleanup preserves those updates and proceeds only while the latest release revision
+  and its pending status remain unchanged.
 - Uninstall, upgrade and rollback check ownership before removing chart objects.
   They warn and skip objects that no longer belong to the release. Each delete uses
   the checked object's UID, so a replacement with the same name survives.
@@ -31,23 +31,22 @@ downloads, and release recovery.
   or running a post-rollback hook fails, including when the caller cancels.
 - For upgrades and rollbacks, `--cleanup-on-fail` only deletes objects that Kubernetes
   confirmed it created with HTTP 201. Each delete requires the UID returned at creation.
-  If the UID is missing or a replacement has the same name, cleanup reports an error
-  and leaves the object in place.
+  Cleanup preserves the object and reports an error if the creation UID is absent
+  or a replacement uses the same name.
 - When an upgrade rolls back automatically, it can remove objects it created or
   confirmed the release already owned before the upgrade. It checks the UID in
-  both cases. A name in the failed manifest alone is insufficient.
-- `uninstall --ignore-not-found` only ignores releases that do not exist. Helm also ignores
-  missing permissions.
+  both cases. Cleanup requires more than a name in the failed manifest.
+- `uninstall --ignore-not-found` skips absent releases and reports permission errors.
+  Upstream Helm also suppresses permission errors in this mode.
 - `--hide-secret` also hides Secrets that are hooks.
-- Errors about duplicate names in a kubeconfig file do not print the entries, which can hold
-  passwords.
+- Kubeconfig diagnostics report duplicate names and keep entry contents private.
 
 ## Checks by the server
 
-Helm downloads the OpenAPI schema of a cluster and checks objects itself. helm-typescript
-asks the server to check them, which finds the same unknown and wrong fields. Clusters
-older than Kubernetes 1.25 do not report unknown fields. `--disable-openapi-validation` is
-accepted and has no effect.
+Helm downloads a cluster’s OpenAPI schema for local checks. This package delegates validation
+to the Kubernetes API server. Use Kubernetes 1.25 or newer for unknown-field diagnostics.
+Older clusters skip those diagnostics. The CLI accepts `--disable-openapi-validation` for
+compatibility and leaves server validation in place.
 
 ## Chart repositories
 

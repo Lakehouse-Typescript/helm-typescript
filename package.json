@@ -20,6 +20,8 @@
     "helm-ts": "dist/src/cli.js",
     "helm-typescript": "dist/src/cli.js"
   },
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
   "exports": {
     "./render": {
       "types": "./dist/src/render-api.d.ts",

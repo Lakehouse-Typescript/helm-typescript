@@ -4,13 +4,13 @@ Create, lint, and render Helm charts for Kubernetes from a TypeScript SDK or the
 
 Node.js 22.19.0+ · [`helm-typescript` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
+[Quick start](#quick-start) · [Render a chart](#render-an-offline-chart) · [Features](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
 
 ## Quick start
 
 The installed command is `helm`. Its aliases are `helm-ts` and `helm-typescript`.
 
-Use Node.js 22.19 or later. Install the package and render a new chart locally.
+Use Node.js 22.19 or later. In a project directory, install the package and render a chart locally. The example uses the local CLI and leaves the cluster untouched.
 
 ```sh
 npm install helm-typescript
@@ -30,8 +30,9 @@ npx helm template preview ./my-chart --set replicaCount=3 --show-only templates/
 Look for `kind: Deployment` and `replicas: 3`. The override applies to this
 render and leaves the chart’s saved values intact.
 
-For repeated renders, store the override in a values file and reuse it
-across lint and template commands. Both commands below use the same settings.
+For repeated renders, put the override in `preview.yaml` next to `my-chart`.
+Linting and rendering now read the same values file. The Deployment should
+still show `replicas: 3`.
 
 ```sh
 printf 'replicaCount: 3\n' > preview.yaml
@@ -58,8 +59,9 @@ slots including its archive. Allow room for the parent files too.
 
 ## Render an offline chart
 
-With a chart directory at `./chart`, the rendering entry point reads local files
-and returns a map of template paths to rendered text.
+Save this example as `render.mjs` and run `node render.mjs`. It reads a local
+chart and prints each template path with its rendered text. For the chart
+from the quick start, change `./chart` to `./my-chart`.
 
 ```js
 import { loadChart, renderChart } from 'helm-typescript/render';

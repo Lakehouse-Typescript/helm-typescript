@@ -145,9 +145,9 @@ keyring selected by `--keyring`.
 `upgrade` records a new release revision, applies the updated chart, runs pre-upgrade
 and post-upgrade hooks, waits for resources when requested, and removes resources that
 were present only in the earlier chart. `--reuse-values`, `--reset-values`, and
-`--reset-then-reuse-values` select the values behavior. Add `--install` to install the
-release when it is not present. `--rollback-on-failure` restores the latest successful
-revision when an upgrade fails and defaults waiting to the watcher strategy. Choose
+`--reset-then-reuse-values` select the values behavior. Add `--install` to create a
+release on the first run. `--rollback-on-failure` restores the last successful revision
+after an upgrade error and uses the watcher strategy by default. Choose
 `--wait=watcher`, `--wait=legacy`, or `--wait=hookOnly` to select the readiness strategy.
 The familiar
 `--atomic` upgrade alias is also recognized. `--force-replace` applies updates to

@@ -70,10 +70,10 @@ the rendered output.
 
 ## Warnings and progress
 
-Functions that print log lines in Helm take an optional `onWarning` callback. It gets
-each line as Helm writes it, for example about a deprecated chart or a value that is not
-a table. Without the callback the lines go to standard error. Longer operations also
-take `onMessage` for progress and `onDebug` for the lines that Helm shows with `--debug`.
+Use `onWarning` to receive each log line as Helm writes it, including deprecation notices
+and warnings about values where a table is expected. The default destination is standard
+error. For longer operations, use `onMessage` for progress and `onDebug` for the lines
+shown by `--debug`.
 `loadChart` exposes parsed lock data through `HelmChart.lock`, and leaves
 `values.schema.json` out of `HelmChart.files`, as Helm does.
 
@@ -109,10 +109,10 @@ connection pool immediately.
 | `HelmOperationError` | A release operation failed. `operation` names it, and `cause` is the original error. |
 | `ReleaseNotFoundError` | The storage has no such release or revision. |
 | `ReleaseTestError` | A test of `runReleaseTests` failed. |
-| `ReleaseCleanupError` | An operation failed or was cancelled, and was then undone. The message says how that went. |
-| `KubernetesApiError` | The cluster refused a request. `code` and `reason` say why, for example `403` and `Forbidden`. |
-| `TemplateParseError` | A template cannot be read. It has `templateName`, `line` and `detail`. |
-| `TemplateExecutionError` | A template failed while it was rendered. The fields name the innermost place that failed. `message` is the full text that Helm prints. |
+| `ReleaseCleanupError` | Read the message for cleanup details after an operation error or cancellation. |
+| `KubernetesApiError` | Check the cluster’s `code` and `reason`, such as `403` and `Forbidden`. |
+| `TemplateParseError` | Use `templateName`, `line` and `detail` to locate the syntax to fix. |
+| `TemplateExecutionError` | The fields identify the innermost rendering error. `message` contains the full Helm diagnostic. |
 
 The errors of releases and of the cluster are often the `cause` of a `HelmOperationError`.
 
