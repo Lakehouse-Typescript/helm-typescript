@@ -38,16 +38,28 @@ export class KubernetesTablePrinter {
     if (contents.length === 0) return "";
     this.hasPrintedHeaders = true;
     const visible = [...columns.entries()].filter(([, { priority = 0 }]) => priority === 0);
-    const texts = contents.map(({ cells }) => Array.isArray(cells) ? visible.filter(([index]) => index < cells.length).map(([index]) => readCell(cells[index])) : []);
-    const lines = texts.map((cells) => cells.map(formatCell));
-    // The first line makes room for the longest text of each column, even if only its first line is shown.
-    const lengths = visible.map((_column, index) => Math.max(...texts.map((cells) => Buffer.byteLength(cells[index] ?? ""))));
+    // Size columns from the original text, even when only its first line is shown.
+    const lengths = visible.map(() => 0);
+    const firstTexts: string[] = [];
+    const lines = contents.map(({ cells }, row) => {
+      const line: string[] = [];
+      if (Array.isArray(cells)) {
+        for (const [index] of visible) {
+          if (index >= cells.length) break;
+          const text = readCell(cells[index]);
+          const column = line.length;
+          lengths[column] = Math.max(lengths[column]!, Buffer.byteLength(text));
+          if (row === 0) firstTexts.push(text);
+          line.push(formatCell(text));
+        }
+      }
+      return line;
+    });
     const pad = (shown: string, text: string, index: number): string => index === visible.length - 1 ? shown : shown + " ".repeat(Math.max(0, (lengths[index] ?? 0) - Buffer.byteLength(text)));
     const headers = visible.map(([, { name }]) => name.toUpperCase());
-    const [first = [], ...others] = lines;
-    return formatColumns(isKnown
-      ? [first.map((cell, index) => pad(cell, texts[0]?.[index] ?? "", index)), ...others]
-      : [headers.map((header, index) => pad(header, header, index)), ...lines]);
+    if (isKnown) lines[0] = lines[0]!.map((cell, index) => pad(cell, firstTexts[index]!, index));
+    else lines.unshift(headers.map((header, index) => pad(header, header, index)));
+    return formatColumns(lines);
   }
 }
 

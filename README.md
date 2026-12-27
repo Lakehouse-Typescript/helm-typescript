@@ -20,7 +20,15 @@ npx helm template preview ./my-chart
 ```
 
 The commands create a chart directory, check its contents, and print the
-rendered Kubernetes manifests.
+rendered Kubernetes manifests. To preview a change to just the Deployment,
+run the following in the same directory.
+
+```sh
+npx helm template preview ./my-chart --set replicaCount=3 --show-only templates/deployment.yaml
+```
+
+Look for `kind: Deployment` and `replicas: 3`. The override applies to this
+render and leaves the chart’s saved values intact.
 
 ## Guides
 
