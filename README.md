@@ -75,6 +75,13 @@ Use `await using` with `KubernetesReleaseStorage` to call `close()` on scope exi
 Keep the release store in scope for the complete operation. Cleanup releases the storage
 driver after the last request.
 
+## Narrow caught errors
+
+Import `isKubernetesApiError` from `helm-typescript` or
+`helm-typescript/errors`. `isKubernetesApiError(error, 404)` narrows
+`error.code` to `404`. Pass several values to match any of them, or just
+`error` to match the class.
+
 ## Development
 
 ```sh

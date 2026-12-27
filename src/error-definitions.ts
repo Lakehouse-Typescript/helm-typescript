@@ -102,3 +102,19 @@ export class TemplateExecutionError extends Error {
     this.name = "TemplateExecutionError";
   }
 }
+
+/** Match KubernetesApiError and optionally narrow its code. */
+export function isKubernetesApiError<
+  Value extends KubernetesApiError["code"],
+>(
+  error: unknown, code: Value, ...others: Value[]
+): error is KubernetesApiError & { readonly code: Value };
+export function isKubernetesApiError(
+  error: unknown, ...codes: KubernetesApiError["code"][]
+): error is KubernetesApiError;
+export function isKubernetesApiError(
+  error: unknown, ...codes: KubernetesApiError["code"][]
+): error is KubernetesApiError {
+  return error instanceof KubernetesApiError &&
+    (codes.length === 0 || codes.includes(error.code));
+}

@@ -156,3 +156,4 @@ export {
   type LintResult,
   type LintSeverity,
 } from "./lint.js";
+export { isKubernetesApiError } from "./error-definitions.js";
