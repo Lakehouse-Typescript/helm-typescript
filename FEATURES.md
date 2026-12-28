@@ -17,4 +17,4 @@
 - Install and upgrade releases against a Kubernetes cluster.
 - Run hooks and tests, inspect release history and roll back to a previous revision.
 
-[Render an offline chart](README.md#render-an-offline-chart) · [SDK guide](docs/sdk.md) · [CLI guide](docs/cli.md)
+[Render an offline chart](GUIDE.md#render-an-offline-chart) · [SDK guide](docs/sdk.md) · [CLI guide](docs/cli.md)
