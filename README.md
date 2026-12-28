@@ -2,7 +2,7 @@
 
 Create, lint and render Helm charts in Node.js. Preview Kubernetes manifests locally, manage chart dependencies and prepare releases with the TypeScript SDK or CLI.
 
-Node.js 22.19+ · [`helm-typescript` on npm](https://www.npmjs.com/package/helm-typescript) · [Features](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.19+ · [`helm-typescript` on npm](https://www.npmjs.com/package/helm-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 

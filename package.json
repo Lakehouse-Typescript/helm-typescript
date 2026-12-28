@@ -43,6 +43,8 @@
     "docs",
     "LICENSES",
     "README.md",
+    "FEATURES.md",
+    "GUIDE.md",
     "LICENSE"
   ],
   "scripts": {
