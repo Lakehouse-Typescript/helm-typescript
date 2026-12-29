@@ -17,6 +17,16 @@ npx helm template preview ./my-chart --set replicaCount=3 --show-only templates/
 
 The YAML shows `kind: Deployment` and `replicas: 3`. The `--set` override applies to this preview. The chart keeps its original defaults.
 
+## Optional drivers
+
+Install the packages for your storage and plugin choices alongside `helm-typescript`.
+Helm loads each driver when you select its feature.
+
+| Feature | Install command |
+| --- | --- |
+| PostgreSQL release storage with `HELM_DRIVER=sql` | `npm install postgres` |
+| WebAssembly plugins with `runtime: extism/v1` | `npm install @extism/extism` |
+
 ## Guides
 
 [Render a chart in TypeScript](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/GUIDE.md#render-an-offline-chart) · [CLI reference](docs/cli.md) · [SDK guide](docs/sdk.md) · [Development](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/GUIDE.md#development)

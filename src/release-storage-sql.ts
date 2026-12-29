@@ -1,6 +1,7 @@
 import type { Sql, TransactionSql } from "postgres";
 import { ReleaseNotFoundError } from "./error-definitions.js";
 import { errorMessage } from "./go-errors.js";
+import { loadOptionalDriver } from "./optional-driver.js";
 import { isRecord } from "./record.js";
 import { createStorageLabels, decodeReleaseRecord, encodeHelmReleaseRecord, helmReleaseStorageKey, getUserLabels, type HelmReleaseStorageRecord, type HelmStoredRelease } from "./release-record.js";
 import type { ReleaseLabels, StorageDriver } from "./release-storage.js";
@@ -112,7 +113,7 @@ const uniqueViolation = "23505";
 async function connect(): Promise<Sql> {
   const connectionString = process.env.HELM_DRIVER_SQL_CONNECTION_STRING;
   if (!connectionString) throw new Error("SQL release storage requires HELM_DRIVER_SQL_CONNECTION_STRING");
-  const { default: postgres } = await import("postgres");
+  const { default: postgres } = await loadOptionalDriver("postgres", "SQL release storage", import("postgres"));
   const client = postgres(connectionString, {
     max: 1,
     idle_timeout: 5,

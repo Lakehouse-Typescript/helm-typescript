@@ -8,6 +8,7 @@ import { errorMessage, withErrorPrefix } from "./go-errors.js";
 import { quoteGoString } from "./go-quote.js";
 import { listInstalledPlugins, type HelmInstalledPlugin, type PluginDirectoryOptions } from "./plugin-loader.js";
 import { runPluginProcess, type PluginProcessResult } from "./plugin-process.js";
+import { loadOptionalDriver } from "./optional-driver.js";
 import { isRecord } from "./record.js";
 
 /* Runs installed plugins, either as programs or inside the Extism WebAssembly runtime. */
@@ -173,7 +174,7 @@ async function invokeExtismPluginMessage(
 
   let extismPlugin: import("@extism/extism").Plugin | undefined;
   try {
-    const { createPlugin } = await import("@extism/extism");
+    const { createPlugin } = await loadOptionalDriver("@extism/extism", "extism/v1 plugins", import("@extism/extism"));
     try {
       extismPlugin = await createPlugin(wasmPath, {
         useWasi: true,

@@ -59,17 +59,17 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@extism/extism": "^2.0.0-rc13",
     "bcryptjs": "^3.0.3",
     "openpgp": "^6.3.3",
-    "postgres": "^4.3.0",
     "re2js": "^2.11.0",
     "smol-toml": "^1.9.1",
     "undici": "^8.14.1"
   },
   "devDependencies": {
     "@babel/parser": "^7.29.21",
+    "@extism/extism": ">=2.0.0-rc13",
     "@types/node": "^26.6.12",
+    "postgres": ">=4.3.0",
     "typescript": "^7.1.2"
   },
   "repository": {
@@ -79,5 +79,17 @@
   "homepage": "https://github.com/Lakehouse-Typescript/helm-typescript#readme",
   "bugs": {
     "url": "https://github.com/Lakehouse-Typescript/helm-typescript/issues"
+  },
+  "peerDependencies": {
+    "@extism/extism": ">=2.0.0-rc13",
+    "postgres": ">=4.3.0"
+  },
+  "peerDependenciesMeta": {
+    "@extism/extism": {
+      "optional": true
+    },
+    "postgres": {
+      "optional": true
+    }
   }
 }
