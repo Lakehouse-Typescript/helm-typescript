@@ -122,11 +122,7 @@ interface LoadContext {
   readonly onWarning: (message: string) => void;
 }
 
-/** Loads a chart directory or archive the way Helm does, and reports problems with Helm's wording. */
-export async function loadChart(chartPath: string, options: LoadChartOptions = {}): Promise<HelmChart> {
-  const root = path.resolve(chartPath);
-  const rootStats = await stat(chartPath);
-
+function createLoader(options: LoadChartOptions) {
   const maxBytes = options.maxBytes ?? MAX_CHART_BYTES;
   const maxEntries = options.maxFiles ?? MAX_CHART_FILES;
   const onWarning = options.onWarning ?? ((message: string) => process.stderr.write(message));
@@ -139,7 +135,15 @@ export async function loadChart(chartPath: string, options: LoadChartOptions = {
     defaultApiVersion: apiVersion === "v3" && !options.anyApiVersion ? "v3" : "v1",
     onWarning,
   });
+  return { budget, onWarning, context };
+}
 
+/** Loads a chart directory or archive the way Helm does, and reports problems with Helm's wording. */
+export async function loadChart(chartPath: string, options: LoadChartOptions = {}): Promise<HelmChart> {
+  const root = path.resolve(chartPath);
+  const rootStats = await stat(chartPath);
+
+  const { budget, onWarning, context } = createLoader(options);
   if (rootStats.isFile()) {
     await checkArchiveType(chartPath, root);
     let files: ChartFiles;
@@ -202,15 +206,68 @@ async function readArchiveFiles(source: string | Buffer, budget: ArchiveBudget):
   return { raw, modTimes, modTimesNanoseconds };
 }
 
+function chargeFile(budget: ArchiveBudget, name: string, size: number): void {
+  budget.entriesRead += 1;
+  if (budget.entriesRead > budget.maxEntries) throw new Error(`chart contains more than ${budget.maxEntries} files`);
+  budget.bytesRead += size;
+  if (budget.bytesRead > budget.maxBytes) {
+    throw new Error(`error reading ${name}: chart exceeds maximum decompressed size of ${budget.maxBytes} bytes`);
+  }
+}
+
+function stripBom(data: Buffer): Buffer {
+  return data.subarray(0, 3).equals(utf8Bom) ? data.subarray(3) : data;
+}
+
+function chartIgnoreRules(source: string) {
+  return [...parseIgnoreRules(source), ...parseIgnoreRules("templates/.?*")];
+}
+
+/** Loads a snapshot of chart-relative files, using the same rules as a directory. */
+export async function loadChartFiles(
+  files: ReadonlyMap<string, Uint8Array | string>,
+  options: LoadChartOptions = {},
+): Promise<HelmChart> {
+  const { budget, context } = createLoader(options);
+  const entries = [];
+  for (const [name, data] of files) {
+    if (typeof name !== "string" || /[\\\0]|^[a-zA-Z]:/u.test(name) || name.split("/").some((part) => !part || part === "." || part === "..")) {
+      throw new Error(`expected a chart-relative file path, got ${JSON.stringify(name)}`);
+    }
+    if (typeof data !== "string" && !(data instanceof Uint8Array)) throw new TypeError(`expected text or bytes for ${name}`);
+    // Sort each path component as a directory entry. For example, a/x precedes a.txt.
+    entries.push({ name, data, order: name.replaceAll("/", "\0") });
+  }
+  const metadata = files.get("Chart.yaml");
+  if (metadata === undefined) throw new Error("Chart.yaml file is missing");
+  const apiVersion = options.anyApiVersion ? "" : detectApiVersion(Buffer.from(metadata));
+  const rules = chartIgnoreRules(Buffer.from(files.get(".helmignore") ?? "").toString("utf8"));
+  const raw = new Map<string, Buffer>();
+  const directories = new Map<string, boolean>();
+  for (const { name, data } of entries.sort((a, b) => compareUtf8(a.order, b.order))) {
+    let ignored = false;
+    for (let i = name.indexOf("/"); i >= 0; i = name.indexOf("/", i + 1)) {
+      const directory = name.slice(0, i);
+      if (files.has(directory)) throw new Error(`chart path is both a file and a directory: ${directory}`);
+      if (!directories.has(directory)) directories.set(directory, isIgnored(directory, true, rules));
+      if (directories.get(directory)) ignored = true;
+    }
+    if (ignored || isIgnored(name, false, rules)) continue;
+    chargeFile(budget, name, Buffer.byteLength(data));
+    raw.set(name, stripBom(Buffer.from(data)));
+  }
+  return assembleChart("<memory>", { raw, modTimes: new Map(), modTimesNanoseconds: new Map() }, context(apiVersion), 0);
+}
+
 async function readDirectoryFiles(root: string, budget: ArchiveBudget, onWarning: (message: string) => void): Promise<ChartFiles> {
   const files: ChartFiles = { raw: new Map(), modTimes: new Map(), modTimesNanoseconds: new Map() };
-  let rules: ReturnType<typeof parseIgnoreRules> = [];
+  let ignore = "";
   try {
-    rules = parseIgnoreRules(await readFile(path.join(root, ".helmignore"), "utf8"));
+    ignore = await readFile(path.join(root, ".helmignore"), "utf8");
   } catch (error) {
     if (!isMissingFile(error)) throw error;
   }
-  rules.push(...parseIgnoreRules("templates/.?*"));
+  const rules = chartIgnoreRules(ignore);
 
   async function visit(directory: string, parentName: string, ancestors: readonly string[]): Promise<void> {
     const resolved = await realpath(directory);
@@ -240,14 +297,9 @@ async function readDirectoryFiles(root: string, budget: ArchiveBudget, onWarning
       }
       if (!stats.isFile()) throw new Error(`cannot load irregular file ${filePath} as it has file mode type bits set`);
 
-      budget.entriesRead += 1;
-      if (budget.entriesRead > budget.maxEntries) throw new Error(`chart contains more than ${budget.maxEntries} files`);
-      budget.bytesRead += Number(stats.size);
-      if (budget.bytesRead > budget.maxBytes) {
-        throw new Error(`error reading ${name}: chart exceeds maximum decompressed size of ${budget.maxBytes} bytes`);
-      }
+      chargeFile(budget, name, Number(stats.size));
       const data = await readFile(filePath);
-      files.raw.set(name, data.subarray(0, 3).equals(utf8Bom) ? data.subarray(3) : data);
+      files.raw.set(name, stripBom(data));
       files.modTimesNanoseconds.set(name, stats.mtimeNs);
       files.modTimes.set(name, new Date(Number(stats.mtimeNs / 1_000_000n)));
     }

@@ -1,5 +1,6 @@
 export {
   loadChart,
+  loadChartFiles,
   validateChartMetadata,
   MAX_CHART_BYTES,
   MAX_CHART_FILES,
@@ -17,6 +18,8 @@ export {
   formatRenderedChart,
   renderChart,
   renderChartAsync,
+  renderedResources,
+  type RenderedResource,
   renderNameTemplate,
   renderNameTemplateAsync,
   writeRenderedChart,

@@ -81,6 +81,12 @@ export function parseManifestHead(document: string): ManifestHead {
   return (decodeHelmYaml(document, manifestHeadType) ?? {}) as ManifestHead;
 }
 
+/** Helm visits files by path, skipping partial templates. */
+export function manifestFiles(files: ReadonlyMap<string, string>): [string, string][] {
+  return [...files].filter(([source]) => !path.posix.basename(source).startsWith("_"))
+    .sort(([left], [right]) => compareUtf8(left, right));
+}
+
 /**
  * Splits rendered files into resources and hooks, each in Helm's install order. Files whose name
  * starts with an underscore and empty documents are skipped, and so are hooks for unknown events.
@@ -88,8 +94,7 @@ export function parseManifestHead(document: string): ManifestHead {
 export function sortManifests(files: ReadonlyMap<string, string>, options: SortManifestsOptions = {}): SortedManifests {
   const hooks: RenderedHook[] = [];
   const manifests: RenderedManifest[] = [];
-  for (const [source, content] of [...files].sort(([left], [right]) => compareUtf8(left, right))) {
-    if (path.posix.basename(source).startsWith("_")) continue;
+  for (const [source, content] of manifestFiles(files)) {
     for (const document of splitManifests(content)) {
       let head: ManifestHead;
       try {

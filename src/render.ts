@@ -5,12 +5,15 @@ import {
   createCapabilities, createChartMetadata, createFiles, createRelease, createValues, listFiles,
 } from "./chart-context.js";
 import { lookupTable, prepareChart, type PreparedChart } from "./chart-values.js";
+import { errorMessage } from "./go-errors.js";
 import { matchGoPath } from "./go-match.js";
 import { isCompatibleRange } from "./go-semver.js";
 import { bytesToGoString, trimGoSpace } from "./go-string.js";
 import { setEntry, stringType, type GoMap } from "./go-values.js";
 import { defaultKubeVersion, getComparableVersion, parseKubeVersion, type KubeVersion } from "./kube-version.js";
-import { formatManifest, sortManifests, splitManifests, type RenderedHook, type RenderedManifest } from "./manifests.js";
+import { readKubernetesDocuments } from "./kubernetes-yaml.js";
+import { formatManifest, installRank, manifestFiles, sortByKind, sortManifests, splitManifests, type RenderedHook, type RenderedManifest } from "./manifests.js";
+import { isRecord } from "./record.js";
 import { compareUtf8 } from "./string-order.js";
 import { createFunctionTable, type AsyncTemplateFunction, type TemplateEngineOptions } from "./template-engine.js";
 import { createHelmFunctions, sprigFunctions, type FunctionTable } from "./template-functions.js";
@@ -271,13 +274,58 @@ interface RenderedDocuments {
   readonly hooks: readonly RenderedHook[];
 }
 
-function collectRenderedDocuments(rendered: ReadonlyMap<string, string>, options: FormatRenderedChartOptions): RenderedDocuments {
+function partitionRenderedFiles(rendered: ReadonlyMap<string, string>, includeNotes = false) {
   const templates = new Map<string, string>();
   const crds: { readonly source: string; readonly content: string }[] = [];
   for (const [source, content] of rendered) {
     if (crdSourcePattern.test(source)) crds.push({ source, content });
-    else if (options.includeNotes || !source.endsWith("NOTES.txt")) templates.set(source, content);
+    else if (includeNotes || !source.endsWith("NOTES.txt")) templates.set(source, content);
   }
+  return { templates, crds };
+}
+
+export interface RenderedResource {
+  /** Chart-relative path including the chart name. */
+  readonly source: string;
+  /** Kubernetes values, including bigint for integers outside the safe number range. */
+  readonly object: Record<string, unknown> & { readonly apiVersion: string; readonly kind: string };
+  /** JSON for the object as rendered, with exact integer tokens. */
+  readonly json: string;
+}
+
+/** Reads ordinary resources in Helm install order, with bundled CRDs first. */
+export function renderedResources(rendered: ReadonlyMap<string, string>): RenderedResource[] {
+  const { templates, crds } = partitionRenderedFiles(rendered);
+  const definitions: RenderedResource[] = [];
+  const resources: RenderedResource[] = [];
+  // Keep the release's document boundaries, including trailing newlines in
+  // literal blocks. Use the decoded kind for sorting instead of parsing twice.
+  function collect(source: string, content: string, isCrd: boolean) {
+    try {
+      for (const { object, text } of readKubernetesDocuments(formatManifest(source, content))) {
+        if (!isRecord(object)) throw new Error("expected a Kubernetes object");
+        const { apiVersion, kind, metadata } = object;
+        if (typeof apiVersion !== "string" || !apiVersion || typeof kind !== "string" || !kind) {
+          throw new Error("expected a Kubernetes object with apiVersion and kind");
+        }
+        const annotations = isRecord(metadata) ? metadata.annotations : undefined;
+        if (!isCrd && isRecord(annotations) && Object.hasOwn(annotations, "helm.sh/hook")) continue;
+        const target = isCrd ? definitions : resources;
+        target.push({ source, object: object as RenderedResource["object"], json: text });
+      }
+    } catch (error) {
+      throw new Error(`Cannot read resource from ${source}: ${errorMessage(error)}`, { cause: error });
+    }
+  }
+  for (const { source, content } of crds) collect(source, content, true);
+  for (const [source, content] of manifestFiles(templates)) {
+    for (const document of splitManifests(content)) collect(source, document, false);
+  }
+  return definitions.concat(sortByKind(resources, ({ object }) => object.kind, installRank));
+}
+
+function collectRenderedDocuments(rendered: ReadonlyMap<string, string>, options: FormatRenderedChartOptions): RenderedDocuments {
+  const { templates, crds } = partitionRenderedFiles(rendered, options.includeNotes);
   const { hooks, manifests } = sortManifests(templates, options);
   return {
     crds,

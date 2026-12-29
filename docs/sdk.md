@@ -41,6 +41,60 @@ node example.mjs
 The script prints the rendered manifests and writes a versioned chart archive
 under `dist/`.
 
+## Render files from a Git revision
+
+Pass a map of chart-relative paths and their UTF-8 text or `Uint8Array`
+contents to `loadChartFiles`. For a repository with the chart in `chart/`,
+use `await repo.readTreeFiles(revision, { path: 'chart' })` from
+`git-typescript` to get a map rooted at `Chart.yaml`.
+
+```js
+import { loadChartFiles, renderChart, renderedResources } from 'helm-typescript/render';
+
+const files = new Map([
+  ['Chart.yaml', 'apiVersion: v2\nname: receipts\nversion: 1.0.0\n'],
+  ['values.yaml', 'id: "9007199254740993"\n'],
+  ['templates/receipt.yaml', `apiVersion: v1
+kind: ConfigMap
+metadata: { name: receipts }
+data:
+  id: {{ .Values.id | quote }}`],
+]);
+
+const chart = await loadChartFiles(files);
+const [receipt] = renderedResources(await renderChart(chart));
+console.log(receipt.json);
+```
+
+Use forward slashes to separate path components. The chart owns its bytes
+and uses the same file order, `.helmignore` rules and `LoadChartOptions` as
+a directory. The file and byte limits cover the chart and its expanded
+dependencies together. The root chart's `path` is `<memory>`.
+
+## Pass rendered resources to a Kubernetes client
+
+Use `renderedResources` with the map from `renderChart`. It reads each document
+once and returns ordinary resources in Helm install order, with bundled CRDs
+first when you render with `includeCrds: true`. Helm handles hooks separately.
+A template with several documents produces an entry for each resource.
+Literal blocks keep the line breaks of Helm’s stored release manifest.
+
+```js
+import { loadChart, renderChart, renderedResources } from 'helm-typescript/render';
+
+const chart = await loadChart('./sdk-chart');
+const files = await renderChart(chart, { name: 'preview', namespace: 'default' });
+for (const { source, object, json } of renderedResources(files)) {
+  console.log(source, object.kind, object.metadata?.name, json);
+}
+```
+
+Each `object` uses `bigint` for whole numbers beyond JavaScript's safe integer
+range. The `json` string preserves those digits as JSON numbers and can serve
+as the request body. Quote selectors such as `"007"` and `"true"` in the
+template to keep them as strings. The resource keeps the namespace rendered
+by the chart. The Kubernetes client can supply a default namespace.
+
 ## Export reference
 
 The root package entry point exports the following functions, classes, constants, and
@@ -49,9 +103,9 @@ See the [command-line guide](cli.md) for equivalent workflows.
 
 | Area | Exports |
 | --- | --- |
-| Charts and values | `loadChart`, `validateChartMetadata`, `mergeChartValues`, `MAX_CHART_BYTES`, `MAX_CHART_FILES`, `ChartDependency`, `ChartFile`, `ChartLock`, `ChartLockDependency`, `ChartMaintainer`, `ChartMetadata`, `HelmChart`, `LoadChartOptions`, `Values` |
+| Charts and values | `loadChart`, `loadChartFiles`, `validateChartMetadata`, `mergeChartValues`, `MAX_CHART_BYTES`, `MAX_CHART_FILES`, `ChartDependency`, `ChartFile`, `ChartLock`, `ChartLockDependency`, `ChartMaintainer`, `ChartMetadata`, `HelmChart`, `LoadChartOptions`, `Values` |
 | Creation and packaging | `createChart`, `CreateChartOptions`, `createHelmTarball`, `packageChart`, `HelmTarFile`, `PackageChartOptions` |
-| Rendering and templates | `formatRenderedChart`, `renderChart`, `renderChartAsync`, `renderNameTemplate`, `renderNameTemplateAsync`, `writeRenderedChart`, `renderJsonPathTemplate`, `renderJsonPathTemplateBytes`, `TemplateEngine`, `AsyncRenderOptions`, `RenderNameTemplateAsyncOptions`, `RenderOptions`, `WriteRenderedChartOptions`, `AsyncTemplateFunction`, `AsyncTemplateRenderOptions`, `TemplateEngineOptions` |
+| Rendering and templates | `formatRenderedChart`, `renderedResources`, `RenderedResource`, `renderChart`, `renderChartAsync`, `renderNameTemplate`, `renderNameTemplateAsync`, `writeRenderedChart`, `renderJsonPathTemplate`, `renderJsonPathTemplateBytes`, `TemplateEngine`, `AsyncRenderOptions`, `RenderNameTemplateAsyncOptions`, `RenderOptions`, `WriteRenderedChartOptions`, `AsyncTemplateFunction`, `AsyncTemplateRenderOptions`, `TemplateEngineOptions` |
 | Linting and dependencies | `lintChart`, `lintCharts`, `formatLintResult`, `listChartDependencies`, `formatChartDependencyList`, `buildChartDependencies`, `updateChartDependencies`, `LintChartReport`, `LintFormatOptions`, `LintMessage`, `LintOptions`, `LintResult`, `LintSeverity`, `ChartDependencyList`, `ChartDependencyRow`, `ChartDependencyStatus`, `FormatDependencyListOptions`, `DependencyOperationOptions` |
 | Chart repositories | `addChartRepository`, `defaultRepositoryCachePath`, `defaultRepositoryConfigPath`, `downloadRepositoryContent`, `formatRepositoryList`, `indexChartRepository`, `listChartRepositories`, `loadRepositoryIndexFile`, `readChartRepositories`, `removeChartRepositories`, `updateChartRepositories`, `AddRepositoryOptions`, `HelmRepositoryEntry`, `IndexRepositoryOptions`, `RepositoryOperationOptions` |
 | Chart search | `searchChartRepositories`, `formatChartRepositorySearchResults`, `searchChartHub`, `formatChartHubSearchResults`, `defaultChartHubEndpoint`, `ChartRepositorySearchResult`, `FormatChartRepositorySearchOptions`, `SearchChartRepositoriesOptions`, `ChartHubSearchResult`, `FormatChartHubSearchOptions`, `SearchChartHubOptions` |
