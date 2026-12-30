@@ -2,7 +2,7 @@
 
 Render a Helm chart locally to see the Kubernetes resources a release will create. The TypeScript SDK and CLI also let you lint charts, manage dependencies and install or upgrade releases in Node.js.
 
-Node.js 22.19+ · [`helm-typescript` on npm](https://www.npmjs.com/package/helm-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.19+ · [`helm-typescript` on npm](https://www.npmjs.com/package/helm-typescript) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/helm-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -26,6 +26,12 @@ Helm loads each driver when you select its feature.
 | --- | --- |
 | PostgreSQL release storage with `HELM_DRIVER=sql` | `npm install postgres` |
 | WebAssembly plugins with `runtime: extism/v1` | `npm install @extism/extism` |
+
+## Command line
+
+Use `npx helm --help` for options and `npx helm --version` to check the installed version.
+
+From the directory containing `my-chart`, run `npx helm template preview ./my-chart --set replicaCount=1 --show-only templates/deployment.yaml`. Compare `spec.replicas` with the three-replica preview before deploying.
 
 ## Guides
 
