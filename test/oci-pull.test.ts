@@ -8,11 +8,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import "./isolated-home.js";
-import { pullChart } from "../src/pull.js";
-import { packageChart } from "../src/package.js";
-import { buildChartDependencies, updateChartDependencies } from "../src/dependency-management.js";
+import { pullChart } from "../src/repositories/pull.js";
+import { packageChart } from "../src/charts/package.js";
+import { buildChartDependencies, updateChartDependencies } from "../src/charts/dependency-management.js";
 import { parseYamlDocument } from "../src/yaml.js";
-import { resolveOciChartVersion } from "../src/oci-registry.js";
+import { resolveOciChartVersion } from "../src/registry/oci-registry.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const fixtureDirectory = fileURLToPath(new URL("../../test/fixtures/provenance/", import.meta.url));

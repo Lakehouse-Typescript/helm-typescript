@@ -1,7 +1,7 @@
-import { decodeHelmYaml, goAny } from "./go-decode.js";
-import { decodeYaml, yamlToJsonValue } from "./go-yaml.js";
-import { encodeYaml } from "./go-yaml-emitter.js";
-import { trimGoSpace } from "./go-string.js";
+import { decodeHelmYaml, goAny } from "./compat/encoding/go-decode.js";
+import { decodeYaml, yamlToJsonValue } from "./compat/yaml/go-yaml.js";
+import { encodeYaml } from "./compat/yaml/go-yaml-emitter.js";
+import { trimGoSpace } from "./compat/go-string.js";
 
 export type Values = Record<string, unknown>;
 

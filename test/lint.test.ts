@@ -5,9 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import "./isolated-home.js";
-import { formatLintResult, lintChart } from "../src/lint.js";
-import { validateChartSchemas, validateSingleSchema } from "../src/schema.js";
-import { loadChart } from "../src/chart.js";
+import { formatLintResult, lintChart } from "../src/charts/lint.js";
+import { validateChartSchemas, validateSingleSchema } from "../src/schema/schema.js";
+import { loadChart } from "../src/charts/chart.js";
 
 async function withChart(run: (directory: string) => Promise<void>): Promise<void> {
   const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-lint-"));

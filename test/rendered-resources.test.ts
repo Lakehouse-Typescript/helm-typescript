@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import "./isolated-home.js";
-import { readKubernetesDocuments } from "../src/kubernetes-yaml.js";
+import { readKubernetesDocuments } from "../src/kubernetes/kubernetes-yaml.js";
 import { formatRenderedChart, renderedResources } from "../src/render-api.js";
 
 test("reads a rendered chart in install order with exact Kubernetes values and template paths", () => {

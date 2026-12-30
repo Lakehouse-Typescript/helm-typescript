@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatReleaseList, listReleases } from "../src/release-list.js";
-import type { HelmStoredRelease, ReleaseStorage } from "../src/release-storage.js";
+import { formatReleaseList, listReleases } from "../src/releases/release-list.js";
+import type { HelmStoredRelease, ReleaseStorage } from "../src/releases/release-storage.js";
 
 function release(
   name: string,

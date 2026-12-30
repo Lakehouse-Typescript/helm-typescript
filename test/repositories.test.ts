@@ -17,8 +17,8 @@ import {
   loadRepositoryIndexFile,
   removeChartRepositories,
   updateChartRepositories,
-} from "../src/repositories.js";
-import { packageChart } from "../src/package.js";
+} from "../src/repositories/repositories.js";
+import { packageChart } from "../src/charts/package.js";
 import { parseYamlDocument } from "../src/yaml.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));

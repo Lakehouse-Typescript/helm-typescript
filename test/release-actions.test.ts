@@ -4,12 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import "./isolated-home.js";
-import type { HelmChart } from "../src/chart.js";
+import type { HelmChart } from "../src/charts/chart.js";
 import {
   HelmOperationError, installChart, KubernetesReleaseStorage, ReleaseCleanupError, ReleaseNotFoundError, ReleaseTestError, rollbackRelease, runReleaseTests, uninstallRelease, upgradeRelease,
   type HelmWaitSetting, type WritableReleaseStorage,
 } from "../src/index.js";
-import { resolveHelmWaitStrategy } from "../src/release-session.js";
+import { resolveHelmWaitStrategy } from "../src/releases/release-session.js";
 import { createKubeconfig, startFakeCluster, type FakeCluster, type FakeClusterOptions, type FakeObject, type JsonObject } from "./fake-cluster.js";
 
 /* What the recordings of the real Helm in release-scenarios.test.ts can't show: the library itself, and where helm-typescript differs on purpose. */

@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import "./isolated-home.js";
-import { loginOciRegistry, logoutOciRegistry } from "../src/oci-registry.js";
+import { loginOciRegistry, logoutOciRegistry } from "../src/registry/oci-registry.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 

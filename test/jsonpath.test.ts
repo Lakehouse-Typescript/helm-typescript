@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import "./isolated-home.js";
-import { renderJsonPathTemplate, renderJsonPathTemplateBytes } from "../src/jsonpath.js";
+import { renderJsonPathTemplate, renderJsonPathTemplateBytes } from "../src/schema/jsonpath.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 

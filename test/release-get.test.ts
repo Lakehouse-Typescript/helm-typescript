@@ -11,9 +11,9 @@ import {
   getRelease,
   getReleaseMetadata,
   getReleaseValues,
-} from "../src/release-get.js";
-import { formatReleaseAllTemplate } from "../src/release-template.js";
-import type { HelmStoredRelease, ReleaseStorage } from "../src/release-storage.js";
+} from "../src/releases/release-get.js";
+import { formatReleaseAllTemplate } from "../src/releases/release-template.js";
+import type { HelmStoredRelease, ReleaseStorage } from "../src/releases/release-storage.js";
 
 function release(revision: number, options: Partial<HelmStoredRelease> = {}): HelmStoredRelease {
   return {

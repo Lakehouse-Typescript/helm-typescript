@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import "./isolated-home.js";
 import { generateCompletionScript } from "../src/completion-script.js";
-import { formatCompletions, getCompletions } from "../src/completion.js";
-import { encodeHelmReleaseRecord } from "../src/release-storage.js";
+import { formatCompletions, getCompletions } from "../src/cli/completion.js";
+import { encodeHelmReleaseRecord } from "../src/releases/release-storage.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 

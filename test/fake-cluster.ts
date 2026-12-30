@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
-import { parseLabelSelector } from "../src/label-selector.js";
+import { parseLabelSelector } from "../src/kubernetes/label-selector.js";
 
 /*
  * A small Kubernetes API that lives in memory. It serves discovery, the usual requests for objects, watches, tables and

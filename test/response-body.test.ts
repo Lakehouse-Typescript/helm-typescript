@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { readdir } from "node:fs/promises";
 import os from "node:os";
 import test from "node:test";
-import { readBoundedResponseBody } from "../src/response-body.js";
+import { readBoundedResponseBody } from "../src/network/response-body.js";
 
 const temporaryDirectoryPrefix = "helm-response-body-test-";
 

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import "./isolated-home.js";
-import { createHelmTarball } from "../src/package.js";
+import { createHelmTarball } from "../src/charts/package.js";
 import { loadChart, loadChartFiles, renderChart, renderedResources } from "../src/render-api.js";
 
 const metadata = "apiVersion: v2\nname: receipts\nversion: 1.0.0\n";

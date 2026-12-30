@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createKubernetesPatch } from "../src/kubernetes-merge.js";
-import { parseKubernetesJson } from "../src/kubernetes-json.js";
+import { createKubernetesPatch } from "../src/kubernetes/kubernetes-merge.js";
+import { parseKubernetesJson } from "../src/kubernetes/kubernetes-json.js";
 
 // What the patches contain is compared with Helm's own code in go-recordings.test.ts.
 

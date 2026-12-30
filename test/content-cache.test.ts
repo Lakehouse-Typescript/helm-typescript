@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { readCachedContent, sha256ContentDigest, writeCachedContent } from "../src/content-cache.js";
+import { readCachedContent, sha256ContentDigest, writeCachedContent } from "../src/repositories/content-cache.js";
 
 test("content cache uses Helm's digest layout and stores charts and provenance", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-content-cache-"));

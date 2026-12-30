@@ -5,9 +5,9 @@ import path from "node:path";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
 import "./isolated-home.js";
-import { readChartArchive } from "../src/archive.js";
-import { expandChartArchive } from "../src/chart-expand.js";
-import { loadChart } from "../src/chart.js";
+import { readChartArchive } from "../src/charts/archive.js";
+import { expandChartArchive } from "../src/charts/chart-expand.js";
+import { loadChart } from "../src/charts/chart.js";
 
 function tarGzip(files: ReadonlyArray<{ name: string; contents: string | Buffer; modTime?: Date; paxMtime?: string }>): Buffer {
   const entries = files.flatMap(({ name, contents, modTime, paxMtime }) => {

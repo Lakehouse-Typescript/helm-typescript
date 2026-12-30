@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import "./isolated-home.js";
-import { createChart } from "../src/create.js";
-import { loadChart } from "../src/chart.js";
-import { createHelmTarball } from "../src/package.js";
+import { createChart } from "../src/charts/create.js";
+import { loadChart } from "../src/charts/chart.js";
+import { createHelmTarball } from "../src/charts/package.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 

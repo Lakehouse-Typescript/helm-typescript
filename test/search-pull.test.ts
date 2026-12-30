@@ -8,11 +8,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import "./isolated-home.js";
-import { formatChartRepositorySearchResults, searchChartRepositories } from "../src/search.js";
-import { pullChart } from "../src/pull.js";
-import { packageChart } from "../src/package.js";
+import { formatChartRepositorySearchResults, searchChartRepositories } from "../src/repositories/search.js";
+import { pullChart } from "../src/repositories/pull.js";
+import { packageChart } from "../src/charts/package.js";
 import { parseYamlDocument } from "../src/yaml.js";
-import { updateChartRepositories } from "../src/repositories.js";
+import { updateChartRepositories } from "../src/repositories/repositories.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 

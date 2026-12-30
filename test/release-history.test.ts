@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatReleaseHistory, listReleaseHistory } from "../src/release-history.js";
-import type { HelmStoredRelease, ReleaseStorage } from "../src/release-storage.js";
+import { formatReleaseHistory, listReleaseHistory } from "../src/releases/release-history.js";
+import type { HelmStoredRelease, ReleaseStorage } from "../src/releases/release-storage.js";
 
 function release(revision: number, status: string, options: {
   readonly description?: string;

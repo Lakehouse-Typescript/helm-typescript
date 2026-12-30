@@ -1,4 +1,4 @@
-// Writes src/kubernetes-merge-types.ts: how the fields of each Kubernetes type are merged.
+// Writes src/kubernetes/kubernetes-merge-types.ts: how the fields of each Kubernetes type are merged.
 // Run it in the folder above with: go run ./merge-types > ../../src/kubernetes-merge-types.ts
 package main
 

@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import "./isolated-home.js";
-import { loadChart, validateChartMetadata, type ChartMetadata } from "../src/chart.js";
-import { createHelmTarball } from "../src/package.js";
+import { loadChart, validateChartMetadata, type ChartMetadata } from "../src/charts/chart.js";
+import { createHelmTarball } from "../src/charts/package.js";
 
 async function withChart(run: (directory: string) => Promise<void>): Promise<void> {
   const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-"));

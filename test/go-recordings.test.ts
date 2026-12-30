@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import "./isolated-home.js";
-import { encodeGoJson } from "../src/go-json.js";
+import { encodeGoJson } from "../src/compat/encoding/go-json.js";
 import { goAreas } from "./go-cases.js";
 
 /* Compares helm-typescript with what Helm's own code answered. The cases are few, but reach almost all of the ported code. */

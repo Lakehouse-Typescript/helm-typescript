@@ -1,5 +1,5 @@
-import type { HelmStoredRelease } from "./release-storage.js";
-import type { ReleaseTestResult } from "./release-testing.js";
+import type { HelmStoredRelease } from "./releases/release-storage.js";
+import type { ReleaseTestResult } from "./releases/release-testing.js";
 
 export type HelmReleaseOperation = "install" | "upgrade" | "rollback" | "uninstall" | "test";
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseStrvalsInto } from "../src/strvals.js";
+import { parseStrvalsInto } from "../src/charts/strvals.js";
 
 test("parses Helm typed scalar, escaped, list, and trailing-comma values", async () => {
   const values: Record<string, unknown> = {};

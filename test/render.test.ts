@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import "./isolated-home.js";
-import { loadChart } from "../src/chart.js";
-import { formatRenderedChart, renderChart, renderChartAsync, renderNameTemplate } from "../src/render.js";
+import { loadChart } from "../src/charts/chart.js";
+import { formatRenderedChart, renderChart, renderChartAsync, renderNameTemplate } from "../src/templates/render.js";
 import { parseYamlDocument } from "../src/yaml.js";
 
 test("resolves template DNS lookups through the async chart renderer", async () => {

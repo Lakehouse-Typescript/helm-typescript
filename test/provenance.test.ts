@@ -7,8 +7,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import "./isolated-home.js";
-import { pullChart } from "../src/pull.js";
-import { defaultKeyringPath, verifyChart, verifyChartBytes } from "../src/provenance.js";
+import { pullChart } from "../src/repositories/pull.js";
+import { defaultKeyringPath, verifyChart, verifyChartBytes } from "../src/verification/provenance.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const fixtureDirectory = fileURLToPath(new URL("../../test/fixtures/provenance/", import.meta.url));

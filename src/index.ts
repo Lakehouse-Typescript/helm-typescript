@@ -1,6 +1,6 @@
 export * from "./render-api.js";
 
-export { getHelmEnvironment, type HelmEnvironmentOptions } from "./environment.js";
+export { getHelmEnvironment, type HelmEnvironmentOptions } from "./cli/environment.js";
 export {
   KubernetesReleaseStorage,
   encodeHelmReleaseRecord,
@@ -13,30 +13,30 @@ export {
   type HelmStoredReleaseHook,
   type ReleaseStorage,
   type WritableReleaseStorage,
-} from "./release-storage.js";
+} from "./releases/release-storage.js";
 export {
   formatReleaseList,
   listReleases,
   type HelmReleaseListRow,
   type ListReleasesOptions,
-} from "./release-list.js";
+} from "./releases/release-list.js";
 export {
   formatReleaseHistory,
   listReleaseHistory,
   type HelmReleaseHistoryRow,
   type ReleaseHistoryOptions,
-} from "./release-history.js";
+} from "./releases/release-history.js";
 export {
   formatReleaseStatus,
   getReleaseStatus,
   type HelmReleaseStatusResources,
   type ReleaseStatusOptions,
-} from "./release-status.js";
-export { installChart, type HelmWaitSetting, type HelmWaitStrategy, type InstallChartOptions } from "./release-install.js";
-export { upgradeRelease, type UpgradeChartOptions, type UpgradeChartResult } from "./release-upgrade.js";
-export { rollbackRelease, type RollbackReleaseOptions, type RollbackReleaseResult } from "./release-rollback.js";
-export { uninstallRelease, type UninstallReleaseOptions, type UninstallReleaseResult } from "./release-uninstall.js";
-export { runReleaseTests, type ReleaseTestOptions, type ReleaseTestResult } from "./release-testing.js";
+} from "./releases/release-status.js";
+export { installChart, type HelmWaitSetting, type HelmWaitStrategy, type InstallChartOptions } from "./releases/release-install.js";
+export { upgradeRelease, type UpgradeChartOptions, type UpgradeChartResult } from "./releases/release-upgrade.js";
+export { rollbackRelease, type RollbackReleaseOptions, type RollbackReleaseResult } from "./releases/release-rollback.js";
+export { uninstallRelease, type UninstallReleaseOptions, type UninstallReleaseResult } from "./releases/release-uninstall.js";
+export { runReleaseTests, type ReleaseTestOptions, type ReleaseTestResult } from "./releases/release-testing.js";
 export {
   formatReleaseHooks,
   formatReleaseAll,
@@ -50,15 +50,15 @@ export {
   type HelmReleaseMetadata,
   type FormatReleaseValuesOptions,
   type GetReleaseOptions,
-} from "./release-get.js";
-export { formatReleaseAllTemplate } from "./release-template.js";
-export { renderJsonPathTemplate, renderJsonPathTemplateBytes } from "./jsonpath.js";
-export { createChart, type CreateChartOptions } from "./create.js";
+} from "./releases/release-get.js";
+export { formatReleaseAllTemplate } from "./releases/release-template.js";
+export { renderJsonPathTemplate, renderJsonPathTemplateBytes } from "./schema/jsonpath.js";
+export { createChart, type CreateChartOptions } from "./charts/create.js";
 export {
   buildChartDependencies,
   updateChartDependencies,
   type DependencyOperationOptions,
-} from "./dependency-management.js";
+} from "./charts/dependency-management.js";
 export {
   addChartRepository,
   defaultRepositoryCachePath,
@@ -75,14 +75,14 @@ export {
   type HelmRepositoryEntry,
   type IndexRepositoryOptions,
   type RepositoryOperationOptions,
-} from "./repositories.js";
+} from "./repositories/repositories.js";
 export {
   formatChartRepositorySearchResults,
   searchChartRepositories,
   type ChartRepositorySearchResult,
   type FormatChartRepositorySearchOptions,
   type SearchChartRepositoriesOptions,
-} from "./search.js";
+} from "./repositories/search.js";
 export {
   defaultChartHubEndpoint,
   formatChartHubSearchResults,
@@ -90,8 +90,8 @@ export {
   type ChartHubSearchResult,
   type FormatChartHubSearchOptions,
   type SearchChartHubOptions,
-} from "./search-hub.js";
-export { pullChart, type PullChartOptions } from "./pull.js";
+} from "./repositories/search-hub.js";
+export { pullChart, type PullChartOptions } from "./repositories/pull.js";
 export {
   defaultRegistryConfigPath,
   resolveOciChartVersion,
@@ -103,7 +103,7 @@ export {
   type OciPluginArtifact,
   type PushOciChartOptions,
   type PushOciChartResult,
-} from "./oci-registry.js";
+} from "./registry/oci-registry.js";
 export {
   defaultKeyringPath,
   verifyChart,
@@ -112,19 +112,19 @@ export {
   type ChartVerificationResult,
   type SignProvenanceOptions,
   type VerifyChartOptions,
-} from "./provenance.js";
-export { createHelmTarball, packageChart, type HelmTarFile, type PackageChartOptions } from "./package.js";
-export { installPlugin, uninstallPlugins, updatePlugins, type PluginInstallOptions } from "./plugin-installer.js";
-export { listInstalledPlugins, loadPluginMetadata, type HelmInstalledPlugin, type PluginDirectoryOptions } from "./plugin-loader.js";
-export { parsePluginMetadata, type HelmPluginMetadata } from "./plugin-metadata.js";
-export { formatPluginList, packagePlugin, verifyPlugin, type PluginPackageOptions, type PluginVerifyOptions } from "./plugin-package.js";
+} from "./verification/provenance.js";
+export { createHelmTarball, packageChart, type HelmTarFile, type PackageChartOptions } from "./charts/package.js";
+export { installPlugin, uninstallPlugins, updatePlugins, type PluginInstallOptions } from "./plugins/plugin-installer.js";
+export { listInstalledPlugins, loadPluginMetadata, type HelmInstalledPlugin, type PluginDirectoryOptions } from "./plugins/plugin-loader.js";
+export { parsePluginMetadata, type HelmPluginMetadata } from "./plugins/plugin-metadata.js";
+export { formatPluginList, packagePlugin, verifyPlugin, type PluginPackageOptions, type PluginVerifyOptions } from "./plugins/plugin-package.js";
 export {
   createPostRendererPlugin,
   runInstalledPluginCommand,
   type HelmPostRenderer,
   type PostRendererPluginOptions,
-} from "./plugin-runtime.js";
-export { invokePluginGetter, type PluginGetterOptions } from "./plugin-getter.js";
+} from "./plugins/plugin-runtime.js";
+export { invokePluginGetter, type PluginGetterOptions } from "./plugins/plugin-getter.js";
 export {
   formatChartDependencyList,
   listChartDependencies,
@@ -132,7 +132,7 @@ export {
   type ChartDependencyRow,
   type ChartDependencyStatus,
   type FormatDependencyListOptions,
-} from "./dependencies.js";
+} from "./charts/dependencies.js";
 export { parseYamlDocument, parseYamlMap, stringifyYaml, type Values } from "./yaml.js";
 export {
   HelmOperationError,
@@ -155,5 +155,5 @@ export {
   type LintOptions,
   type LintResult,
   type LintSeverity,
-} from "./lint.js";
+} from "./charts/lint.js";
 export { isKubernetesApiError } from "./error-definitions.js";

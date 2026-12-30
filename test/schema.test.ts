@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { validateSingleSchema } from "../src/schema.js";
+import { validateSingleSchema } from "../src/schema/schema.js";
 
 function validate(schema: unknown, values: Record<string, unknown>) {
   return validateSingleSchema(Buffer.from(JSON.stringify(schema)), values);

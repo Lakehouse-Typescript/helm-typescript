@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
-import type { CommandPath } from "./cli-commands.js";
-import { getDefaultColorMode, getHelmEnvironment } from "./environment.js";
-import { parseGoFloat } from "./go-float.js";
-import { defaultKeyringPath } from "./keyring-path.js";
+import type { CommandPath } from "./cli/cli-commands.js";
+import { getDefaultColorMode, getHelmEnvironment } from "./cli/environment.js";
+import { parseGoFloat } from "./compat/go-float.js";
+import { defaultKeyringPath } from "./verification/keyring-path.js";
 
 /** Reads the help text that Helm prints for a command, with the defaults of this environment. */
 export function readCommandHelp(commandPath: CommandPath | "help"): string {

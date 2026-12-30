@@ -12,8 +12,8 @@ export {
   type ChartMetadata,
   type HelmChart,
   type LoadChartOptions,
-} from "./chart.js";
-export { mergeChartValues } from "./values.js";
+} from "./charts/chart.js";
+export { mergeChartValues } from "./charts/values.js";
 export {
   formatRenderedChart,
   renderChart,
@@ -27,11 +27,11 @@ export {
   type RenderNameTemplateAsyncOptions,
   type RenderOptions,
   type WriteRenderedChartOptions,
-} from "./render.js";
+} from "./templates/render.js";
 export {
   TemplateEngine,
   TemplateParseError,
   type AsyncTemplateFunction,
   type AsyncTemplateRenderOptions,
   type TemplateEngineOptions,
-} from "./template-engine.js";
+} from "./templates/template-engine.js";

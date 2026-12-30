@@ -8,11 +8,11 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import "./isolated-home.js";
-import { buildChartDependencies, updateChartDependencies } from "../src/dependency-management.js";
-import { loadChart } from "../src/chart.js";
-import { packageChart } from "../src/package.js";
+import { buildChartDependencies, updateChartDependencies } from "../src/charts/dependency-management.js";
+import { loadChart } from "../src/charts/chart.js";
+import { packageChart } from "../src/charts/package.js";
 import { parseYamlDocument } from "../src/yaml.js";
-import { writeCachedContent } from "../src/content-cache.js";
+import { writeCachedContent } from "../src/repositories/content-cache.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const provenanceFixtureDirectory = fileURLToPath(new URL("../../test/fixtures/provenance/", import.meta.url));

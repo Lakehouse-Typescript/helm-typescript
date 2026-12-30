@@ -8,9 +8,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import "./isolated-home.js";
-import { pullChart } from "../src/pull.js";
-import { pushOciChart } from "../src/oci-registry.js";
-import { packageChart } from "../src/package.js";
+import { pullChart } from "../src/repositories/pull.js";
+import { pushOciChart } from "../src/registry/oci-registry.js";
+import { packageChart } from "../src/charts/package.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const fixtureDirectory = fileURLToPath(new URL("../../test/fixtures/provenance/", import.meta.url));

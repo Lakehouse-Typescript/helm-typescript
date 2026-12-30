@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commands, getCommandFlags, type RunnableCommandPath } from "../src/cli-commands.js";
-import { flag, parseFlags } from "../src/cli-flags.js";
-import { loadCommandRunner } from "../src/cli-main.js";
-import { readGoCsvRecord } from "../src/go-csv.js";
-import { parseGoDuration, parseGoInteger } from "../src/go-parse.js";
+import { commands, getCommandFlags, type RunnableCommandPath } from "../src/cli/cli-commands.js";
+import { flag, parseFlags } from "../src/cli/cli-flags.js";
+import { loadCommandRunner } from "../src/cli/cli-main.js";
+import { readGoCsvRecord } from "../src/compat/encoding/go-csv.js";
+import { parseGoDuration, parseGoInteger } from "../src/compat/go-parse.js";
 
 const flags = {
   all: flag.boolean({ shorthand: "a" }),

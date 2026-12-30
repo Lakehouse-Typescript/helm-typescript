@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import "./isolated-home.js";
-import { formatCompletions, getCompletions } from "../src/completion.js";
+import { formatCompletions, getCompletions } from "../src/cli/completion.js";
 
 interface Recording {
   readonly environment: Readonly<Record<string, string>>;

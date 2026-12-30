@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import "./isolated-home.js";
-import { commands, getCommandFlags, type CommandPath } from "../src/cli-commands.js";
-import { indexFlags } from "../src/cli-flags.js";
+import { commands, getCommandFlags, type CommandPath } from "../src/cli/cli-commands.js";
+import { indexFlags } from "../src/cli/cli-flags.js";
 import { readCommandHelp } from "../src/command-help-snapshots.js";
 
 test("has the help of every command", () => {

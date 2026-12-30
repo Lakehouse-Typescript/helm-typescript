@@ -4,7 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import "./isolated-home.js";
-import { formatChartHubSearchResults, searchChartHub } from "../src/search-hub.js";
+import { formatChartHubSearchResults, searchChartHub } from "../src/repositories/search-hub.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 

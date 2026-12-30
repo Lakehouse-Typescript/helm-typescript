@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import "./isolated-home.js";
-import { formatReleaseStatus } from "../src/release-status.js";
-import type { HelmStoredRelease } from "../src/release-storage.js";
+import { formatReleaseStatus } from "../src/releases/release-status.js";
+import type { HelmStoredRelease } from "../src/releases/release-storage.js";
 
 test("formats release status as Helm-style table, JSON, and YAML", () => {
   const stored: HelmStoredRelease = {

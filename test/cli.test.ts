@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import "./isolated-home.js";
-import { packageChart } from "../src/package.js";
+import { packageChart } from "../src/charts/package.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const { version: packageVersion } = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8")) as { readonly version: string };

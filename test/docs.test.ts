@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { writeHelmDocumentation } from "../src/docs.js";
+import { writeHelmDocumentation } from "../src/cli/docs.js";
 
 test("writes Markdown, man pages, and Bash completions to the selected directory", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "helm-typescript-docs-"));

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import test from "node:test";
 import bcrypt from "bcryptjs";
-import { createFiles } from "../src/chart-context.js";
-import { TemplateEngine, TemplateExecutionError, TemplateParseError } from "../src/template-engine.js";
+import { createFiles } from "../src/charts/chart-context.js";
+import { TemplateEngine, TemplateExecutionError, TemplateParseError } from "../src/templates/template-engine.js";
 
 test("renders Go-style variable lookup, branches, ranges, functions, and named templates", () => {
   const engine = new TemplateEngine();

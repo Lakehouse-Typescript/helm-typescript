@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isIgnored, parseIgnoreRules } from "../src/ignore.js";
+import { isIgnored, parseIgnoreRules } from "../src/charts/ignore.js";
 
 test("matches .helmignore patterns with Go filepath.Match semantics", () => {
   const cases: readonly { readonly pattern: string; readonly name: string; readonly ignored: boolean }[] = [

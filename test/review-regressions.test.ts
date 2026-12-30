@@ -1,20 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import "./isolated-home.js";
-import type { HelmChart } from "../src/chart.js";
+import type { HelmChart } from "../src/charts/chart.js";
 import { HelmOperationError } from "../src/error-definitions.js";
-import { isCompatibleRange, isValidConstraint } from "../src/go-semver.js";
-import { prepareChart } from "../src/chart-values.js";
-import { installChart } from "../src/release-install.js";
-import { renderRelease } from "../src/release-render.js";
-import { rollbackRelease } from "../src/release-rollback.js";
-import { runReleaseTests } from "../src/release-testing.js";
-import { uninstallRelease } from "../src/release-uninstall.js";
-import { upgradeRelease } from "../src/release-upgrade.js";
-import { getChartCrds, renderChart } from "../src/render.js";
+import { isCompatibleRange, isValidConstraint } from "../src/compat/go-semver.js";
+import { prepareChart } from "../src/charts/chart-values.js";
+import { installChart } from "../src/releases/release-install.js";
+import { renderRelease } from "../src/releases/release-render.js";
+import { rollbackRelease } from "../src/releases/release-rollback.js";
+import { runReleaseTests } from "../src/releases/release-testing.js";
+import { uninstallRelease } from "../src/releases/release-uninstall.js";
+import { upgradeRelease } from "../src/releases/release-upgrade.js";
+import { getChartCrds, renderChart } from "../src/templates/render.js";
 import type { Values } from "../src/yaml.js";
-import { validateChartSchemas, validateSingleSchema } from "../src/schema.js";
-import { TemplateEngine } from "../src/template-engine.js";
+import { validateChartSchemas, validateSingleSchema } from "../src/schema/schema.js";
+import { TemplateEngine } from "../src/templates/template-engine.js";
 import { parseHelmValues, stringifyYaml } from "../src/yaml.js";
 
 function chart(name: string, templates: Record<string, string> = {}): HelmChart {

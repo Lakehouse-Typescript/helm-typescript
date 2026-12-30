@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import "./isolated-home.js";
-import { mergeChartValues, mergeUserValues } from "../src/values.js";
+import { mergeChartValues, mergeUserValues } from "../src/charts/values.js";
 
 test("user values replace scalars and arrays and merge mappings", () => {
   const defaults = {

@@ -16,6 +16,6 @@ if (args.length === 1 && ["version", "--version", "-v"].includes(args[0] ?? ""))
 } else if (args.length === 2 && args[0] === "version" && args[1] === "--short") {
   process.stdout.write(`${TOOL_VERSION_INFO.Version}\n`);
 } else {
-  const { runCli } = await import("./cli-main.js");
+  const { runCli } = await import("./cli/cli-main.js");
   await runCli(args);
 }

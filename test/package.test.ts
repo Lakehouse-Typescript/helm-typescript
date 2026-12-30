@@ -8,10 +8,10 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import * as openpgp from "openpgp";
 import "./isolated-home.js";
-import { loadChart } from "../src/chart.js";
-import { readChartArchive } from "../src/archive.js";
-import { createHelmTarball, packageChart } from "../src/package.js";
-import { verifyChart } from "../src/provenance.js";
+import { loadChart } from "../src/charts/chart.js";
+import { readChartArchive } from "../src/charts/archive.js";
+import { createHelmTarball, packageChart } from "../src/charts/package.js";
+import { verifyChart } from "../src/verification/provenance.js";
 import { stringifyYaml } from "../src/yaml.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));

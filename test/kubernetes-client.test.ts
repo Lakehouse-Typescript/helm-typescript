@@ -9,10 +9,10 @@ import type { TLSSocket } from "node:tls";
 import test from "node:test";
 import "./isolated-home.js";
 import { KubernetesApiError } from "../src/error-definitions.js";
-import { getKubernetesClient, type KubernetesClientOptions, type KubernetesRequest } from "../src/kubernetes-http.js";
-import { loadKubernetesConnection } from "../src/kubernetes-config.js";
-import { KubernetesRequestRateLimiter } from "../src/kubernetes-rate-limiter.js";
-import { checkKubernetesClusterReachability } from "../src/release-session.js";
+import { getKubernetesClient, type KubernetesClientOptions, type KubernetesRequest } from "../src/kubernetes/kubernetes-http.js";
+import { loadKubernetesConnection } from "../src/kubernetes/kubernetes-config.js";
+import { KubernetesRequestRateLimiter } from "../src/kubernetes/kubernetes-rate-limiter.js";
+import { checkKubernetesClusterReachability } from "../src/releases/release-session.js";
 
 const fixtures = new URL("../../test/fixtures/tls/", import.meta.url);
 const [ca, serverCert, serverKey, clientCert, clientKey] = await Promise.all(["ca.crt", "server.crt", "server.key", "client.crt", "client.key"].map((name) => readFile(new URL(name, fixtures), "utf8")));

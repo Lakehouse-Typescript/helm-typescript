@@ -10,12 +10,12 @@ import { gzipSync } from "node:zlib";
 import * as openpgp from "openpgp";
 import test, { type TestContext } from "node:test";
 import "./isolated-home.js";
-import { installPlugin, uninstallPlugins, updatePlugins } from "../src/plugin-installer.js";
-import { listInstalledPlugins, loadPluginMetadata } from "../src/plugin-loader.js";
-import { parsePluginMetadata } from "../src/plugin-metadata.js";
-import { formatPluginList, packagePlugin, verifyPlugin } from "../src/plugin-package.js";
-import { createPostRendererPlugin, runInstalledPluginCommand } from "../src/plugin-runtime.js";
-import { invokePluginGetter } from "../src/plugin-getter.js";
+import { installPlugin, uninstallPlugins, updatePlugins } from "../src/plugins/plugin-installer.js";
+import { listInstalledPlugins, loadPluginMetadata } from "../src/plugins/plugin-loader.js";
+import { parsePluginMetadata } from "../src/plugins/plugin-metadata.js";
+import { formatPluginList, packagePlugin, verifyPlugin } from "../src/plugins/plugin-package.js";
+import { createPostRendererPlugin, runInstalledPluginCommand } from "../src/plugins/plugin-runtime.js";
+import { invokePluginGetter } from "../src/plugins/plugin-getter.js";
 
 const cliPath = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 

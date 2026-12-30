@@ -6,8 +6,8 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import test from "node:test";
 import { testPostgresConnectionString } from "./isolated-home.js";
-import { encodeHelmReleaseRecord, helmReleaseStorageKey, KubernetesReleaseStorage, listHelmReleases, type HelmReleaseStorageRecord } from "../src/release-storage.js";
-import { ClusterSession } from "../src/release-session.js";
+import { encodeHelmReleaseRecord, helmReleaseStorageKey, KubernetesReleaseStorage, listHelmReleases, type HelmReleaseStorageRecord } from "../src/releases/release-storage.js";
+import { ClusterSession } from "../src/releases/release-session.js";
 import { createKubeconfig, startFakeCluster, type FakeCluster, type FakeClusterOptions } from "./fake-cluster.js";
 
 /** Runs a test with a cluster of its own. */

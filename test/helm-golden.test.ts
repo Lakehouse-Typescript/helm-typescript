@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { loadChart } from "../src/chart.js";
-import { formatRenderedChart, renderChart } from "../src/render.js";
-import { encodeTemplateYaml } from "../src/go-serialize.js";
-import { TemplateEngine } from "../src/template-engine.js";
+import { loadChart } from "../src/charts/chart.js";
+import { formatRenderedChart, renderChart } from "../src/templates/render.js";
+import { encodeTemplateYaml } from "../src/compat/encoding/go-serialize.js";
+import { TemplateEngine } from "../src/templates/template-engine.js";
 
 test("matches the Helm 4.3.3 rendered manifest", async () => {
   const fixture = path.resolve("test/fixtures/helm-v4.3.3");

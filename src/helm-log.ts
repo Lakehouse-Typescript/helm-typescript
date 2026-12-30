@@ -1,5 +1,5 @@
-import { quoteGoString } from "./go-quote.js";
-import { isGoUnicode17Printable } from "./go-unicode.js";
+import { quoteGoString } from "./compat/go-quote.js";
+import { isGoUnicode17Printable } from "./compat/go-unicode.js";
 
 export type HelmLogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR";
 export type HelmLogAttribute = readonly [name: string, value: string | number | boolean];
