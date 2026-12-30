@@ -218,9 +218,18 @@ export const getGroupVersion = ({ group, version }: ResourceMapping): string => 
 /** Group, version and kind as in Go's messages: "apps/v1, Kind=Deployment". */
 export const formatKind = ({ mapping }: KubernetesResource): string => `${mapping.group}/${mapping.version}, Kind=${mapping.kind}`;
 
-/** Whether two resources are the same object of the cluster, whatever version of the API they use. */
-export function isSameResource(left: KubernetesResource, right: KubernetesResource): boolean {
-  return left.name === right.name && left.namespace === right.namespace && left.mapping.kind === right.mapping.kind && left.mapping.group === right.mapping.group;
+/** Find the first occurrence, as in manifest order. Only upgrade discovery distinguishes API versions. */
+export function indexResources(
+  resources: readonly KubernetesResource[], { matchVersion = false } = {},
+): (resource: KubernetesResource) => KubernetesResource | undefined {
+  const key = ({ mapping, namespace, name }: KubernetesResource) =>
+    JSON.stringify([mapping.group, mapping.kind, namespace, name, matchVersion ? mapping.version : ""]);
+  const index = new Map<string, KubernetesResource>();
+  for (const resource of resources) {
+    const id = key(resource);
+    if (!index.has(id)) index.set(id, resource);
+  }
+  return (resource) => index.get(key(resource));
 }
 
 export function getMetadata({ metadata }: KubernetesObject): KubernetesObject {

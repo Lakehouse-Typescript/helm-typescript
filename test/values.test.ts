@@ -36,6 +36,21 @@ test("null user values remove defaults while preserving unrelated nulls", () => 
   );
 });
 
+test("chart values drop nested null defaults the same way with or without an empty override", () => {
+  const defaults = { image: { tag: "latest", digest: null, nested: { unused: null, mode: "auto" } },
+    probes: [null, { delay: null }], absent: null };
+  const expected = { image: { tag: "latest", nested: { mode: "auto" } }, probes: [null, { delay: null }] };
+  for (const values of [{}, { image: {} }, { image: { nested: {} } }]) {
+    assert.deepEqual(mergeChartValues(defaults, values), expected);
+  }
+  const overrides = { image: { tag: null, digest: null, extra: null }, absent: null };
+  assert.deepEqual(mergeChartValues(defaults, overrides), {
+    image: { digest: null, extra: null, nested: { mode: "auto" } }, probes: [null, { delay: null }],
+  });
+  assert.equal(defaults.image.nested.unused, null);
+  assert.equal(overrides.image.tag, null);
+});
+
 test("mappings can replace scalar defaults and scalar values can replace mappings", () => {
   assert.deepEqual(mergeChartValues({ feature: true, config: { enabled: true } }, { feature: { mode: "safe" }, config: false }), {
     feature: { mode: "safe" },

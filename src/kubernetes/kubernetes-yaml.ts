@@ -1,7 +1,7 @@
 import { decodeHelmYaml, decodeJsonValue, type GoType } from "../compat/encoding/go-decode.js";
 import { errorMessage } from "../compat/go-errors.js";
-import { encodeGoJson, GoJsonSyntaxError, parseGoJson, scanJsonValue } from "../compat/encoding/go-json.js";
-import { trimGoSpace, trimGoSpaceStart } from "../compat/go-string.js";
+import { encodeGoJson, GoJsonSyntaxError, parseGoJson, scanJsonValue, skipSpace as skipJsonSpace } from "../compat/encoding/go-json.js";
+import { trimGoSpaceStart } from "../compat/go-string.js";
 import { decodeYaml, yamlToJsonValue, type YamlValue } from "../compat/yaml/go-yaml.js";
 import { parseKubernetesJson } from "./kubernetes-json.js";
 import { isRecord, setField } from "../record.js";
@@ -43,13 +43,18 @@ function* decodeDocuments<T>(source: string, { fromJson, fromYaml }: DocumentDec
     const bytes = Buffer.from(source);
     let offset = 0;
     for (let count = 0; ; count += 1) {
-      if (trimGoSpace(bytes.toString("utf8", offset)) === "") return;
+      // Only inspect the next separator. Decoding the entire unread suffix
+      // for every document makes a stream of adjacent objects quadratic.
+      if (skipJsonSpace(bytes, offset) === bytes.length) return;
       let end: number;
       let value: T;
       try {
         end = scanJsonValue(bytes, offset);
         value = fromJson(bytes.toString("utf8", offset, end));
       } catch (error) {
+        rest = bytes.toString("utf8", offset);
+        // The stream also accepts trailing Unicode whitespace outside JSON.
+        if (trimGoSpaceStart(rest) === "") return;
         if (count > 1) throw error;
         jsonError = error;
         break;
@@ -57,7 +62,7 @@ function* decodeDocuments<T>(source: string, { fromJson, fromYaml }: DocumentDec
       yield value;
       offset = end;
     }
-    rest = bytes.toString("utf8", offset).replace(/^[^\S\n]*\n?/u, "");
+    rest = rest.replace(/^[^\S\n]*\n?/u, "");
   }
 
   const documents = readYamlDocuments(rest);

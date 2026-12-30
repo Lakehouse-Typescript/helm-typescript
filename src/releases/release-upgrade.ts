@@ -6,7 +6,7 @@ import { errorMessage, withErrorPrefix } from "../compat/go-errors.js";
 import { quoteGoString } from "../compat/go-quote.js";
 import { formatGoLocalTime } from "../compat/time/go-timestamp.js";
 import { checkUpdateSettings, deleteResources, updateResources, type UpdateSettings } from "../kubernetes/kubernetes-apply.js";
-import { isSameResource, type KubernetesObjects, type KubernetesResource } from "../kubernetes/kubernetes-resources.js";
+import { indexResources, type KubernetesObjects, type KubernetesResource } from "../kubernetes/kubernetes-resources.js";
 import { createWaiter } from "../kubernetes/kubernetes-wait.js";
 import { getReleaseValues } from "./release-get.js";
 import { runHooks } from "./release-hooks.js";
@@ -192,7 +192,8 @@ async function locateResources(
   const targets = await objects.build(release.manifest ?? "", namespace, { isNew: true });
   const originals = await buildOriginals(objects, original.manifest ?? "", namespace);
   markOwnership(targets, release);
-  const added = targets.filter((target) => !originals.some((resource) => isSameResource(resource, target) && resource.mapping.version === target.mapping.version));
+  const findOriginal = indexResources(originals, { matchVersion: true });
+  const added = targets.filter((target) => !findOriginal(target));
   const alreadyOwned: KubernetesResource[] = [];
   const existing = await withErrorPrefix("unable to continue with update", () => findExistingResources(objects, added, release, {
     takesOwnership, onOwned: (resource) => alreadyOwned.push(resource),
@@ -284,7 +285,8 @@ async function failUpgrade(session: ReleaseSession, release: ActiveRelease, { er
   const { waitStrategy, timeoutMs } = getHookSettings(options, true, true);
   const { serverSideApply = "auto", waitForJobs = false, disableHooks = false, forceReplace = false, forceConflicts = false } = options;
   // The failed manifest can include objects that we never got to or that another writer created.
-  const removable = alreadyOwned.filter((resource) => !created.some((added) => isSameResource(resource, added)));
+  const findCreated = indexResources(created);
+  const removable = alreadyOwned.filter((resource) => !findCreated(resource));
   if (!options.cleanupOnFail) removable.push(...created);
   try {
     await rollBack(cleanUp, {

@@ -4,6 +4,22 @@ import "./isolated-home.js";
 import { readKubernetesDocuments } from "../src/kubernetes/kubernetes-yaml.js";
 import { formatRenderedChart, renderedResources } from "../src/render-api.js";
 
+test("adjacent JSON objects retain original text, multibyte characters and exact integers", () => {
+  const first = ' \t{"kind":"ConfigMap","data":{"text":"hà nội 🪐"}}';
+  const second = '\r\n {"id":9007199254740993}';
+  const pieces = [first, ...Array<string>(256).fill(second)];
+  const stream = pieces.join("") + "\t\n\u0085\u3000";
+  const docs = [...readKubernetesDocuments(stream)];
+  assert.deepEqual(docs.map(({ text }) => text), pieces);
+  assert.deepEqual(docs.at(-1)?.object, { id: 9007199254740993n });
+  const mixed = [...readKubernetesDocuments(first + "\n---\nkind: Service\n")];
+  assert.deepEqual(mixed[1]?.object, { kind: "Service" });
+  const malformed = readKubernetesDocuments(first + second + "\n{bad");
+  assert.equal(malformed.next().done, false);
+  assert.equal(malformed.next().done, false);
+  assert.throws(() => malformed.next(), /invalid character 'b'/u);
+});
+
 test("reads a rendered chart in install order with exact Kubernetes values and template paths", () => {
   const source = "receipts/templates/sales.yaml";
   const crd = "receipts/charts/child/crds/receipts.yaml";

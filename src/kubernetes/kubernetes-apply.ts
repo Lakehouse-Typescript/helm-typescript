@@ -3,7 +3,7 @@ import { quoteGoString } from "../compat/go-quote.js";
 import type { HelmLog, HelmLogAttribute } from "../helm-log.js";
 import { findApiError, isConflict, isNotFound } from "./kubernetes-http.js";
 import {
-  fieldManager, formatKind, getMetadata, getTextFields, isSameResource, retry,
+  fieldManager, formatKind, getMetadata, getTextFields, indexResources, retry,
   type KubernetesObject, type KubernetesObjects, type KubernetesResource, type WriteResult,
 } from "./kubernetes-resources.js";
 import { isRecord } from "../record.js";
@@ -106,6 +106,7 @@ async function updateEach(
     else result.updated.push(target);
   };
   log.debug("checking resources for changes", ["resources", targets.length]);
+  const findOriginal = indexResources(originals);
   for (const target of targets) {
     let live: KubernetesObject;
     try {
@@ -121,7 +122,7 @@ async function updateEach(
       }
       continue;
     }
-    let original = originals.find((candidate) => isSameResource(candidate, target));
+    let original = findOriginal(target);
     if (original === undefined) {
       log.warn("resource exists on cluster but not in original release, using cluster state as baseline", ...describe(target));
       original = { ...target, object: live };
@@ -135,8 +136,10 @@ async function updateEach(
   }
   if (problems.length > 0) throw joinErrors(problems, " && ");
 
+  // A write can fill in a generated name. Index the identities returned by the server.
+  const findTarget = indexResources(targets);
   for (const resource of settings.rollbackResources ?? originals) {
-    if (targets.some((target) => isSameResource(target, resource))) continue;
+    if (findTarget(resource)) continue;
     if (await removeOldResource(objects, resource, problems, log, settings)) result.deleted.push(resource);
   }
   if (problems.length > 0) throw joinErrors(problems, " && ");

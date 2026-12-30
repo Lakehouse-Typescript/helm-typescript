@@ -62,7 +62,8 @@ function mergeValues(chart: HelmChart, values: Values, options: ChartValuesOptio
 }
 
 function coalesce(chart: HelmChart, target: Values, prefix: string, merge: boolean, options: ChartValuesOptions): Values {
-  coalesceChartDefaults(chart, target, prefix, merge, options);
+  const dependencyPrefix = joinPrefix(prefix, chart.metadata.name);
+  coalesceChartDefaults(chart, target, dependencyPrefix, merge, options);
   for (const dependency of chart.dependencies) {
     const name = dependency.metadata.name;
     let dependencyValues = getValue(target, name);
@@ -73,15 +74,22 @@ function coalesce(chart: HelmChart, target: Values, prefix: string, merge: boole
       throw new Error(`type mismatch on ${name}: ${formatGoText("%t", [dependencyValues])}`);
     }
     const table = dependencyValues as Values;
-    const dependencyPrefix = joinPrefix(prefix, chart.metadata.name);
     coalesceGlobals(table, target, dependencyPrefix, options);
     coalesce(dependency, table, dependencyPrefix, merge, options);
   }
   return target;
 }
 
-function coalesceChartDefaults(chart: HelmChart, target: Values, prefix: string, merge: boolean, options: ChartValuesOptions): void {
-  const chartPrefix = joinPrefix(prefix, chart.metadata.name);
+/** The standalone helper and chart linter use the renderer's rules without dependency processing. */
+export function mergeChartValues(defaults: Values, overrides: Values = {}): Values {
+  const target = copyTable(overrides);
+  coalesceChartDefaults({ values: defaults, dependencies: [] }, target, "", false, { onWarning: () => {} });
+  return target;
+}
+
+function coalesceChartDefaults(
+  chart: Pick<HelmChart, "values" | "dependencies">, target: Values, chartPrefix: string, merge: boolean, options: ChartValuesOptions,
+): void {
   const defaults = copyTable(chart.values);
   for (const [key, defaultValue] of Object.entries(defaults)) {
     if (Object.hasOwn(target, key)) {

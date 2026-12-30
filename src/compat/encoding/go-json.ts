@@ -151,7 +151,7 @@ export function scanJsonValue(bytes: Uint8Array, start: number): number {
   }
 }
 
-function skipSpace(bytes: Uint8Array, start: number): number {
+export function skipSpace(bytes: Uint8Array, start: number): number {
   let offset = start;
   while (bytes[offset] === 0x20 || bytes[offset] === 0x0a || bytes[offset] === 0x0d || bytes[offset] === 0x09) offset += 1;
   return offset;
