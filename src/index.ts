@@ -1,6 +1,6 @@
 export * from "./render-api.js";
 
-export { getHelmEnvironment, type HelmEnvironmentOptions } from "./cli/environment.js";
+export { getHelmEnvironment, type HelmEnvironmentOptions, type ColorMode } from "./cli/environment.js";
 export {
   KubernetesReleaseStorage,
   encodeHelmReleaseRecord,
@@ -13,6 +13,7 @@ export {
   type HelmStoredReleaseHook,
   type ReleaseStorage,
   type WritableReleaseStorage,
+  type ReleaseLabels,
 } from "./releases/release-storage.js";
 export {
   formatReleaseList,
@@ -31,6 +32,7 @@ export {
   getReleaseStatus,
   type HelmReleaseStatusResources,
   type ReleaseStatusOptions,
+  type OutputFormat,
 } from "./releases/release-status.js";
 export { installChart, type HelmWaitSetting, type HelmWaitStrategy, type InstallChartOptions } from "./releases/release-install.js";
 export { upgradeRelease, type UpgradeChartOptions, type UpgradeChartResult } from "./releases/release-upgrade.js";
@@ -91,7 +93,7 @@ export {
   type FormatChartHubSearchOptions,
   type SearchChartHubOptions,
 } from "./repositories/search-hub.js";
-export { pullChart, type PullChartOptions } from "./repositories/pull.js";
+export { pullChart, type PullChartOptions, type HelmContentCacheMode } from "./repositories/pull.js";
 export {
   defaultRegistryConfigPath,
   resolveOciChartVersion,
@@ -103,6 +105,7 @@ export {
   type OciPluginArtifact,
   type PushOciChartOptions,
   type PushOciChartResult,
+  type OciRegistryOptions,
 } from "./registry/oci-registry.js";
 export {
   defaultKeyringPath,
@@ -157,3 +160,9 @@ export {
   type LintSeverity,
 } from "./charts/lint.js";
 export { isKubernetesApiError } from "./error-definitions.js";
+export type { InstallChartResult } from "./releases/release-install.js";
+export type { HelmDryRun, ServerSideApplySetting } from "./releases/release-plan.js";
+export type { RepositoryIndex } from "./repositories/repository-index.js";
+export type { ChartDownloadOptions } from "./charts/chart-downloader.js";
+export type { FormatRenderedChartOptions } from "./templates/render.js";
+export type { KubeVersion } from "./kubernetes/kube-version.js";
