@@ -48,6 +48,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "cli": "node dist/src/cli.js",
     "prebuild": "node scripts/clean-dist.mjs",
     "build": "tsc -p tsconfig.json && node scripts/copy-completion-scripts.mjs",
     "build:wasm": "node scripts/build-helm-gzip-wasm.mjs",

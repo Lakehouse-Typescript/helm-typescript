@@ -1,5 +1,7 @@
 # Guides
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 Use the CLI for chart and release workflows or the SDK to integrate them into TypeScript
 applications.
 

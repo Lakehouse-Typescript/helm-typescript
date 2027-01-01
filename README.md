@@ -6,7 +6,7 @@ Node.js 22.19+ · [`helm-typescript` on npm](https://www.npmjs.com/package/helm-
 
 ## Quick start
 
-Start in a fresh directory. Create `my-chart`, run the linter and preview a Deployment with three replicas.
+Preview a three-replica Deployment while keeping the chart defaults intact. In a fresh directory, create `my-chart`, lint it and render the template.
 
 ```sh
 npm install helm-typescript
@@ -29,13 +29,24 @@ Helm loads each driver when you select its feature.
 
 ## Command line
 
-Use `npx helm --help` for options and `npx helm --version` to check the installed version.
+Run `npx helm --help` to see available options. Run `npx helm --version` to check the installed version.
 
 From the directory containing `my-chart`, run `npx helm template preview ./my-chart --set replicaCount=1 --show-only templates/deployment.yaml`. Compare `spec.replicas` with the three-replica preview before deploying.
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `helm` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `helm`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `helm` from that project.
 
 ```sh
 npm install

@@ -1,5 +1,9 @@
 # TypeScript SDK
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
+[Create and render](#create-and-render) · [Render files from a Git revision](#render-files-from-a-git-revision) · [Pass rendered resources to a Kubernetes client](#pass-rendered-resources-to-a-kubernetes-client) · [Export reference](#export-reference) · [Warnings and progress](#warnings-and-progress) · [Releases](#releases) · [Errors](#errors) · [DNS in templates](#dns-in-templates) · [JSONPath](#jsonpath)
+
 Install `helm-typescript` in your project, then use the SDK to create, check,
 render, and package a chart. Run this example from a directory where
 `sdk-chart` can be created.

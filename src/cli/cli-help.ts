@@ -73,7 +73,7 @@ export function rootUsageText(plugins: readonly PluginCommand[], mode: "help" | 
   const environment = getHelmEnvironment();
   const colorMode = getDefaultColorMode();
   const rootFlags = {
-    help: "  -h, --help                            show this help\n      --version                         print the version\n",
+    help: "  -h, --help                            Show this help\n      --version                         Print the installed version\n",
     completion: "  -h, --help                            help for helm\n",
     error: "",
   };

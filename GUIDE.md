@@ -1,6 +1,6 @@
 # Helm rendering, dependencies and development
 
-[Project overview and quick start](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
 
 - [Share values between lint and template](#share-values-between-lint-and-template)
 - [Render an offline chart](#render-an-offline-chart)
@@ -59,8 +59,7 @@ driver after the last request.
 
 Import `isKubernetesApiError` from `helm-typescript` or
 `helm-typescript/errors`. `isKubernetesApiError(error, 404)` narrows
-`error.code` to `404`. Pass several values to match any of them, or just
-`error` to match the class.
+`error.code` to `404`. Pass `error` alone to match the class. Pass several values to match any one of them.
 
 ## Guides
 

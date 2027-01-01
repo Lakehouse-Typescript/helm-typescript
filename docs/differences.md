@@ -1,5 +1,7 @@
 # Helm compatibility
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 Tests compare command output, cluster requests, and error messages with
 recordings from Helm 4.3.3. Use this guide to configure validation, chart
 downloads, and release recovery.
