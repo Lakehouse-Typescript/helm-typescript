@@ -24,7 +24,7 @@ downloads, and release recovery.
   Cleanup preserves those updates and proceeds only while the latest release revision
   and its pending status remain unchanged.
 - Uninstall, upgrade and rollback check ownership before removing chart objects.
-  They warn and skip objects that no longer belong to the release. Each delete uses
+  They warn and skip objects whose ownership has changed. Each delete uses
   the checked object's UID, so a replacement with the same name survives.
 - `upgrade --cleanup-on-fail` also removes new objects when the upgrade is interrupted.
 - `rollback --cleanup-on-fail` also removes new objects when waiting for readiness
@@ -58,7 +58,7 @@ the chart uses. Other configured repositories can stay offline.
 - `version` prints the version of helm-typescript. `version --template` also has
   `.HelmVersion` and `.NodeVersion`.
 - Log lines of hooks are printed as they are.
-- Functions whose result has no fixed order in Helm, such as `keys` and `values`, return
-  sorted lists.
+- Functions such as `keys` and `values` return sorted lists even when Helm leaves the
+  order unspecified.
 - TOML errors are worded differently. A few invalid values, such as the date `2024-02-30` and the number
   `1e400`, are accepted, and a table that is defined twice in an unusual order is refused.

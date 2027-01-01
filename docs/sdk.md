@@ -141,19 +141,18 @@ takes the directory as its required positional argument.
 the `HELM_KUBE…` variables, or the service account of a Pod.
 
 - `renderSubchartNotes: true` adds the notes of enabled subcharts.
-- `forceReplace: true` with `serverSideApply: false` replaces objects instead of patching
-  them.
+- `forceReplace: true` with `serverSideApply: false` uses full object replacement.
 - `output: "json"` or `output: "yaml"` returns the full release object in that format.
 - `showDetails: true` adds the values, hooks and manifest to the text output.
 - `qps` and `burstLimit` set the pace of requests. The default is 5 requests per second
   after a burst of 100.
 - `signal` takes an `AbortSignal` that cancels the operation.
-- `disableOpenApiValidation` has no effect. Objects are always checked by the server.
+- The server validates objects regardless of the `disableOpenApiValidation` setting.
 
 For PostgreSQL release storage, set `HELM_DRIVER=sql` and provide a PostgreSQL
 connection string through `HELM_DRIVER_SQL_CONNECTION_STRING`. A
 `KubernetesReleaseStorage` instance reuses its database client across release
-operations. Call `storage.close()` when the instance is no longer needed to close the
+operations. Call `storage.close()` after the final operation to close the
 connection pool immediately.
 
 ## Errors
@@ -161,7 +160,7 @@ connection pool immediately.
 | Error | Meaning |
 | --- | --- |
 | `HelmOperationError` | A release operation failed. `operation` names it, and `cause` is the original error. |
-| `ReleaseNotFoundError` | The storage has no such release or revision. |
+| `ReleaseNotFoundError` | The requested release or revision is absent from storage. |
 | `ReleaseTestError` | A test of `runReleaseTests` failed. |
 | `ReleaseCleanupError` | Read the message for cleanup details after an operation error or cancellation. |
 | `KubernetesApiError` | Check the cluster’s `code` and `reason`, such as `403` and `Forbidden`. |
