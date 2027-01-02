@@ -2,7 +2,8 @@ import { errorMessage } from "../compat/go-errors.js";
 import { formatGoFloat } from "../compat/go-float.js";
 import { quoteGoString } from "../compat/go-quote.js";
 import { compileGoRegexp } from "../compat/go-regexp.js";
-import { getSchemaLocation, type JsonSchema, type SchemaResource } from "./json-schema-compiler.js";
+import { getSchemaLocation, type JsonSchema } from "./schema-location.js";
+import type { SchemaResource } from "./json-schema-compiler.js";
 import { JsonNumber, Rational } from "./json-number.js";
 import { isRecord } from "../record.js";
 

@@ -1,5 +1,3 @@
-import type { ChartDependency, ChartMetadata, HelmChart } from "../charts/chart.js";
-import { coalesceValues } from "../charts/chart-values.js";
 import type { ColorMode } from "../cli/environment.js";
 import { encodeGoJson, sortKeys } from "../compat/encoding/go-json.js";
 import { quoteGoString } from "../compat/go-quote.js";
@@ -7,17 +5,17 @@ import { HelmLog } from "../helm-log.js";
 import { isRecord } from "../record.js";
 import { assertReleaseName } from "./release-names.js";
 import { ReleaseReader } from "./release-records.js";
-import { formatReleaseReport, type OutputFormat } from "./release-status.js";
+import { formatReleaseReport, type OutputFormat } from "./release-report.js";
 import {
   KubernetesReleaseStorage,
   type HelmReleaseStorageOptions,
   type HelmStoredRelease,
-  type HelmStoredReleaseChart,
   type ReleaseStorage,
 } from "./release-storage.js";
 import { formatReleaseTime } from "./release-time.js";
 import { compareUtf8 } from "../string-order.js";
 import { stringifyYaml, type Values } from "../yaml.js";
+export { getReleaseValues } from "./release-values.js";
 
 export interface GetReleaseOptions extends Omit<HelmReleaseStorageOptions, "allNamespaces" | "selector"> {
   readonly releaseName: string;
@@ -48,12 +46,6 @@ export interface HelmReleaseMetadata {
 export async function getRelease(options: GetReleaseOptions, storage: ReleaseStorage = new KubernetesReleaseStorage()): Promise<HelmStoredRelease> {
   assertReleaseName(options.releaseName, "releaseContent: Release name is invalid");
   return new ReleaseReader(storage, options, new HelmLog(options)).get(options.releaseName, options.revision);
-}
-
-export function getReleaseValues(release: HelmStoredRelease, allValues = false): Values | undefined {
-  if (!allValues) return release.config;
-  if (!release.chart) return release.config ?? {};
-  return coalesceValues(asHelmChart(release.chart), release.config ?? {});
 }
 
 export function getReleaseMetadata(release: HelmStoredRelease): HelmReleaseMetadata {
@@ -143,28 +135,4 @@ export function formatReleaseHooks(release: HelmStoredRelease): string {
 /** Shows everything about a release, like "helm get all". */
 export function formatReleaseAll(release: HelmStoredRelease, colorMode?: ColorMode): string {
   return formatReleaseReport(release, { colorMode, showChart: true, showDetails: true });
-}
-
-function asHelmChart(chart: HelmStoredReleaseChart): HelmChart {
-  const name = typeof chart.metadata.name === "string" ? chart.metadata.name : "";
-  const version = typeof chart.metadata.version === "string" ? chart.metadata.version : "";
-  const apiVersion = typeof chart.metadata.apiVersion === "string" ? chart.metadata.apiVersion : "v2";
-  const dependencies = Array.isArray(chart.metadata.dependencies)
-    ? chart.metadata.dependencies.filter(isRecord) as unknown as ChartDependency[]
-    : undefined;
-  const metadata: ChartMetadata = {
-    apiVersion,
-    name,
-    version,
-    ...(dependencies === undefined ? {} : { dependencies }),
-  };
-  return {
-    path: "",
-    metadata,
-    values: chart.values ?? {},
-    dependencies: chart.dependencies.map(asHelmChart),
-    templates: [],
-    files: [],
-    raw: new Map(),
-  };
 }

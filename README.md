@@ -1,4 +1,4 @@
-# Helm TypeScript
+# Helm TypeScript - Render Helm charts and manage Kubernetes releases
 
 Render a Helm chart locally to see the Kubernetes resources a release will create. The TypeScript SDK and CLI also let you lint charts, manage dependencies and install or upgrade releases in Node.js.
 
